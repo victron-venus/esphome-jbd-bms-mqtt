@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -28,6 +29,7 @@ class Snapshot {
  public:
   static constexpr uint32_t MAX_AGE_MS = 60000;
   static constexpr uint16_t REQUIRED = (1U << (STATUS + 1)) - 1;
+  static constexpr float SOC_PERCENTILE = 95.0f;
 
   /// Reset evidence and sequencing for a new random producer boot identity.
   void begin_session(uint32_t high, uint32_t low) {
@@ -73,12 +75,12 @@ class Snapshot {
     return result;
   }
   /// For display, impute each missing member from the mean of fresh members.
+  /// SOC uses a high percentile so one badly calibrated member cannot dominate.
   ReportingSample report(uint32_t now) const {
     ReportingSample result;
     double voltage = 0.0;
     double current = 0.0;
     double power = 0.0;
-    double soc = 0.0;
     const unsigned mask = valid_mask(now);
     for (unsigned i = 0; i < samples_.size(); ++i) {
       if ((mask & (1U << i)) == 0) continue;
@@ -87,7 +89,6 @@ class Snapshot {
       voltage += volts;
       current += amps;
       power += volts * amps;
-      soc += value(i, SOC);
       ++result.members;
     }
     if (result.members > 0) {
@@ -96,9 +97,13 @@ class Snapshot {
       result.pack_voltage = report_value(voltage * scale);
       result.average_current = report_value(current / result.members);
       result.pack_power = report_value(power * scale);
-      result.pack_soc = report_value(soc / result.members);
+      result.pack_soc = percentile_value(SOC, SOC_PERCENTILE, now);
     }
     return result;
+  }
+  /// Return the high-percentile SoC of fresh, complete member samples.
+  float soc_percentile(uint32_t now) const {
+    return percentile_value(SOC, SOC_PERCENTILE, now);
   }
   /// Return oldest required callback age, or the expiry sentinel if incomplete.
   uint32_t age_ms(unsigned index, uint32_t now) const {
@@ -142,6 +147,26 @@ class Snapshot {
   static float report_value(double value) {
     return std::abs(value) <= std::numeric_limits<float>::max()
       ? static_cast<float>(value) : NAN;
+  }
+  /// Inclusive linear-interpolated percentile over complete, fresh samples.
+  float percentile_value(Field field, float percentile, uint32_t now) const {
+    float values[4]{};
+    unsigned count = 0;
+    for (unsigned i = 0; i < samples_.size(); ++i) {
+      if (!sample_ready(i, now)) continue;
+      const float measured = value(i, field);
+      if (!std::isfinite(measured) || now - samples_[i].times[field] >= MAX_AGE_MS)
+        return std::numeric_limits<float>::quiet_NaN();
+      values[count++] = measured;
+    }
+    if (count == 0) return std::numeric_limits<float>::quiet_NaN();
+    std::sort(values, values + count);
+    if (count == 1) return values[0];
+    const float position = (count - 1) * percentile / 100.0f;
+    const unsigned lower = static_cast<unsigned>(position);
+    const unsigned upper = static_cast<unsigned>(std::ceil(position));
+    if (lower == upper || upper >= count) return values[lower];
+    return values[lower] + (values[upper] - values[lower]) * (position - lower);
   }
 
   struct Sample {

@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- Report `soc_total` and estimated pack SOC as the 95th percentile of fresh member SOCs instead of a trimmed mean, preventing one low member from dominating the displayed series charge.
 - Advance the CI-only Linux compiler to the upstream ESPHome 2026.11.0b1 prerelease; keep all three firmware configurations and the generated maximum-cell compile required.
 - Regenerate complete compiler hashes with Linux-scoped `.github/pyproject.toml` metadata, preserving Linux x86_64 and aarch64 dependency branches.
 - Use the available Clang compiler for fuzz builds and verify its manifest declaration during deterministic seed replay. Sanitizer checks and mutation budgets are unchanged.
