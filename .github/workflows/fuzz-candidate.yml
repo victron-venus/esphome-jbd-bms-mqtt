@@ -13,7 +13,7 @@ permissions:
 jobs:
   fuzz:
     if: ${{ github.event.repository.private == false && github.event_name == 'workflow_dispatch' && github.event.inputs.channel == 'rc' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
-    uses: victron-venus/venus-os-ci-toolkit/.github/workflows/fuzz.yml@f482ec0d39807db73de4b3913b3ccc5f855f47d3 # main
+    uses: victron-venus/venus-os-ci-toolkit/.github/workflows/fuzz.yml@53886319e9b76f38db26e6257d19c4f3a7c7547b # main
     with:
-      toolkit-ref: f482ec0d39807db73de4b3913b3ccc5f855f47d3
+      toolkit-ref: 53886319e9b76f38db26e6257d19c4f3a7c7547b
       evidence-mode: candidate
