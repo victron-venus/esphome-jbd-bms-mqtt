@@ -92,8 +92,9 @@ and entity history use the same IDs. ESPHome's MQTT discovery advertises
 With all four readings, the existing calculation for each total applies. For
 each missing member, the dashboard uses the mean of fresh, complete samples.
 Voltage and power are the mean member value multiplied by four. Series current
-and SOC are means. For example, three members at 13.2 V and 80% SOC give a pack
-estimate of 52.8 V and 80%.
+is a mean; SOC is the 95th percentile of the fresh, complete members. For example,
+three members at 13.2 V and 70/80/85% SOC give a pack estimate of 52.8 V and
+84.5% SOC.
 
 The `Estimated` binary sensor is on whenever fewer than four members have
 complete samples. When zero members answer, the flag is on and the four totals
