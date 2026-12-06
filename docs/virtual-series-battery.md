@@ -118,11 +118,12 @@ Generated profiles apply these explicit policies:
   unknown; a real zero is not discarded as an outlier. This estimate does not
   account for unequal calibration, temperatures or discharge limits.
 
-The original four-by-four profiles retain their historical trimmed SOC mean and
-capacity outlier handling for compatibility. The generated profiles intentionally
-use the documented minimum-member policies. The Victron bridge has its own
-aggregation/protection logic; firmware display sensors do not change its policy.
-These monitoring calculations are not charging or protection controls.
+The original four-by-four profiles use a 95th-percentile SOC across the four
+physical members and retain their historical capacity outlier handling. The
+generated profiles intentionally use the documented minimum-member policies. The
+Victron bridge has its own aggregation/protection logic; firmware display sensors
+do not change its policy. These monitoring calculations are not charging or
+protection controls.
 
 ## MQTT contracts and Victron boundary
 

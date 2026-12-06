@@ -367,14 +367,16 @@ battery/binary_sensor/online_bms1/state      # BMS online status
 battery/sensor/voltage_total/state    # Sum of all battery voltages
 battery/sensor/power_total/state      # Sum of member power
 battery/sensor/current_total/state    # Chain power divided by chain voltage
-battery/sensor/soc_total/state        # Average SoC
+battery/sensor/soc_total/state        # 95th-percentile SoC of member batteries
 battery/sensor/capacity_total/state   # Filtered minimum remaining capacity (Ah)
 ```
 
-**SOC Calculation Logic**: `soc_total` calculates a filtered average. When the
-spread exceeds 20 percentage points, values within 0.5 points of either extreme
-are excluded; if none remain, the minimum is used. This is a display estimate,
-not a calibrated SOC or a substitute for individual battery/cell limits.
+**SOC Calculation Logic**: `soc_total` uses the 95th percentile of the four
+individual battery SOC readings (inclusive linear interpolation). This keeps one
+badly calibrated or transiently low member from defining the whole string while
+still reflecting the healthy majority. It is a display estimate, not a calibrated
+SOC or a substitute for individual battery/cell limits; Venus DVCC alarms and
+limits continue to use the minimum member SOC.
 `capacity_total` selects the minimum remaining capacity above 5 Ah, excluding
 the lowest value if it is less than 70% of the next. It is not the sum of
 series-connected batteries; if no capacity exceeds 5 Ah, the existing template

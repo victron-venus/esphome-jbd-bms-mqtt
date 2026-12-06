@@ -39,6 +39,16 @@ class TelemetryTests(unittest.TestCase):
           assert(report.pack_soc==80.0f);
           assert(std::abs(report.pack_voltage-52.8f)<0.001f);
 
+          Snapshot percentiles;
+          const float socs[] = {1.0f, 44.0f, 63.0f, 64.0f};
+          for (unsigned b=0; b<4; ++b) {
+            fill(percentiles,b,100);
+            percentiles.record(b,SOC,socs[b],100);
+            percentiles.end_sample(b);
+          }
+          assert(std::abs(percentiles.soc_percentile(100)-63.85f)<0.001f);
+          assert(std::abs(percentiles.report(100).pack_soc-63.85f)<0.001f);
+
           // BMS 2 never replies during over an hour of otherwise fresh rounds.
           for (uint32_t now=5100; now<=3615100; now+=5000) {
             s.begin_round();
@@ -52,7 +62,7 @@ class TelemetryTests(unittest.TestCase):
             assert(report.members==3 && report.estimated && report.average_current==-2.0f);
             assert(std::abs(report.pack_voltage-52.8f)<0.001f);
             assert(std::abs(report.pack_power+105.6f)<0.001f);
-            assert(std::abs(report.pack_soc-78.333333f)<0.001f);
+            assert(std::abs(report.pack_soc-84.5f)<0.001f);
           }
 
           uint32_t now=3625100;
@@ -67,7 +77,7 @@ class TelemetryTests(unittest.TestCase):
           report=s.report(now);
           assert(!s.ready(now) && report.members==2 && report.estimated);
           assert(report.pack_voltage==52.0f && report.average_current==-3.0f);
-          assert(report.pack_power==-160.0f && report.pack_soc==70.0f);
+          assert(report.pack_power==-160.0f && report.pack_soc==88.0f);
 
           s.begin_round();
           fill(s,0,now);
