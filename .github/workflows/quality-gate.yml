@@ -57,7 +57,7 @@ jobs:
     uses: ./.github/workflows/validate.yml
     permissions:
       contents: read
-      actions: read
+      actions: write
     needs:
       - scope
       - workflow-contracts
