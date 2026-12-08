@@ -11,3 +11,5 @@ secrets.yaml
 .DS_Store
 .fuzz-build/
 A*S.md
+
+AGENTS.md
