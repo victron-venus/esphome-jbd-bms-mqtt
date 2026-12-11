@@ -15,7 +15,7 @@ jobs:
     with:
       gate-name: ESPHome Config Validation & Compile
       python-version: "3.12"
-      setup-command: bash scripts/install-esphome.py
+      setup-command: python3 scripts/install-esphome.py
       suite-command: |
         set -euo pipefail
         for config in \
