@@ -66,7 +66,7 @@ jobs:
     uses: ./.github/workflows/ci.yml
     permissions:
       contents: read
-      actions: read
+      actions: write
     needs:
       - scope
       - workflow-contracts
