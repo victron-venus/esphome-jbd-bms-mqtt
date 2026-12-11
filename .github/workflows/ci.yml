@@ -8,35 +8,21 @@ permissions:
 jobs:
   validate:
     name: ESPHome Config Validation & Compile
-    # The compiler lock supports Linux only. ARC matches its scale-set name,
-    # not legacy OS labels; this exact reserve pool is also Linux x64.
-    runs-on: ${{ fromJSON((vars.CI_RUNNER_MODE == 'self-hosted' || vars.CI_RUNNER_MODE == 'k3s') && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))) && (contains(fromJSON(vars.CI_RUNNER_LABELS || '[]'), 'linux') || contains(fromJSON(vars.CI_RUNNER_LABELS || '[]'), 'victron-reserve-ci-x64')) && (vars.CI_RUNNER_LABELS || '[]') || '["ubuntu-latest"]') }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        config: [jbd-all-batteries.yaml, jbd-all-batteries1.yaml, jbd-all-batteries2.yaml]
-    steps:
-      - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
-        with:
-          egress-policy: audit
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.12'
-
-      - name: Install the locked Linux compiler and build backends
-        run: python scripts/install-esphome.py
-
-      - name: Compile with the local adapter and isolated dummy credentials
-        env:
-          CONFIG: ${{ matrix.config }}
-        run: bash scripts/ci.sh compile "$CONFIG"
-
-      - name: Validate generated topology matrix and compile the maximum-cell profile
-        if: matrix.config == 'jbd-all-batteries1.yaml'
-        run: python scripts/check-generated-series.py --compile
+    permissions:
+      contents: read
+      actions: write
+    uses: victron-venus/venus-os-ci-toolkit/.github/workflows/runner-ladder.yml@a4e88e18fdd91ef65805fe7c9046009e6acf9d67
+    with:
+      gate-name: ESPHome Config Validation & Compile
+      python-version: "3.12"
+      setup-command: python3 scripts/install-esphome.py
+      suite-command: |
+        set -euo pipefail
+        for config in \
+          jbd-all-batteries.yaml \
+          jbd-all-batteries1.yaml \
+          jbd-all-batteries2.yaml; do
+          bash scripts/ci.sh compile "$config"
+        done
+        python scripts/check-generated-series.py --compile
+      suite-timeout-minutes: 60
