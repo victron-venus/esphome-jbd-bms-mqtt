@@ -20,16 +20,11 @@ concurrency:
   workflow_dispatch: {}
 permissions:
   contents: read
+  actions: write  # NOSONAR - a called workflow must declare every scope its callers may grant; each validator job narrows actions to its own need.
 jobs:
   scope:
     name: Change scope
-    runs-on: >-
-      ${{ fromJSON((vars.CI_RUNNER_MODE == 'self-hosted' || vars.CI_RUNNER_MODE == 'k3s') &&
-      ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name ==
-      github.repository) || (contains(fromJSON('["push","schedule","workflow_dispatch"]'),
-      github.event_name) && github.ref == format('refs/heads/{0}',
-      github.event.repository.default_branch))) && (vars.CI_RUNNER_LABELS || '[]') ||
-      '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(vars.CI_METADATA_LABELS != '' && vars.CI_METADATA_LABELS || (vars.CI_RUNNER_MODE == 'self-hosted' || vars.CI_RUNNER_MODE == 'k3s') && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))) && (vars.CI_RUNNER_LABELS || '[]') || '["ubuntu-latest"]') }}
     timeout-minutes: 5
     outputs:
       run: ${{ steps.scope.outputs.run }}
@@ -47,7 +42,7 @@ jobs:
         name: Classify documentation and build inputs
         env:
           DOCUMENTATION_PATHS: '["GOVERNANCE.md"]'
-          REQUIRED_PATHS: "[]"
+          REQUIRED_PATHS: '[]'
           FORCE_FULL: ${{ inputs.force-full && 'true' || 'false' }}
         run: |
           args=()
@@ -75,7 +70,7 @@ jobs:
     uses: ./.github/workflows/codeql.yml
     permissions:
       contents: read
-      actions: read
+      actions: write
       security-events: write
     needs:
       - scope
@@ -84,7 +79,7 @@ jobs:
     uses: ./.github/workflows/trivy-fs.yml
     permissions:
       contents: read
-      actions: read
+      actions: write
       security-events: write
     needs:
       - scope
@@ -93,20 +88,14 @@ jobs:
     uses: ./.github/workflows/dependency-review.yml
     permissions:
       contents: read
-      actions: read
+      actions: write
     needs:
       - scope
       - workflow-contracts
     if: ${{ needs.scope.outputs.run == 'true' }}
   workflow-contracts:
     name: CI configuration contracts
-    runs-on: >-
-      ${{ fromJSON((vars.CI_RUNNER_MODE == 'self-hosted' || vars.CI_RUNNER_MODE == 'k3s') &&
-      ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name ==
-      github.repository) || (contains(fromJSON('["push","schedule","workflow_dispatch"]'),
-      github.event_name) && github.ref == format('refs/heads/{0}',
-      github.event.repository.default_branch))) && (vars.CI_RUNNER_LABELS || '[]') ||
-      '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((vars.CI_RUNNER_MODE == 'self-hosted' || vars.CI_RUNNER_MODE == 'k3s') && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))) && (vars.CI_RUNNER_LABELS || '[]') || '["ubuntu-latest"]') }}
     timeout-minutes: 5
     steps:
       - name: Harden the runner (Audit all outbound calls)
@@ -121,6 +110,7 @@ jobs:
           python-version: '3.12'
       - run: 'python3 -m pip install --require-hashes --only-binary=:all: -r .github/requirements-workflow-contracts.txt'
       - run: python3 scripts/workflow_contracts.py
+      - run: python3 scripts/workflow_contracts.py --workflow-layout
       - run: python3 -m unittest discover -s .github/workflow-tests -p 'test_*.py'
     needs:
       - scope
@@ -135,13 +125,7 @@ jobs:
       - check-4
       - workflow-contracts
     if: ${{ always() }}
-    runs-on: >-
-      ${{ fromJSON((vars.CI_RUNNER_MODE == 'self-hosted' || vars.CI_RUNNER_MODE == 'k3s') &&
-      ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name ==
-      github.repository) || (contains(fromJSON('["push","schedule","workflow_dispatch"]'),
-      github.event_name) && github.ref == format('refs/heads/{0}',
-      github.event.repository.default_branch))) && (vars.CI_RUNNER_LABELS || '[]') ||
-      '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(vars.CI_METADATA_LABELS != '' && vars.CI_METADATA_LABELS || (vars.CI_RUNNER_MODE == 'self-hosted' || vars.CI_RUNNER_MODE == 'k3s') && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))) && (vars.CI_RUNNER_LABELS || '[]') || '["ubuntu-latest"]') }}
     timeout-minutes: 5
     steps:
       - name: Harden the runner (Audit all outbound calls)
