@@ -16,7 +16,8 @@ import argparse
 import json
 import re
 import shutil
-import subprocess
+# Subprocess calls below use argument vectors with shell=False.
+import subprocess  # nosec B404
 import sys
 from pathlib import Path
 
@@ -27,11 +28,13 @@ VERSION = re.compile(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\Z", re.ASC
 RC = re.compile(
     r"v((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))-rc\.([1-9]\d*)\Z", re.ASCII
 )
+UPLOAD = re.compile(r"(?P<artifact>.+)-attempt-(?P<attempt>[1-9]\d*)\Z", re.ASCII)
 
 
 def run(*args: str, capture: bool = False) -> str:
     """Run a checked command from the release repository root."""
-    result = subprocess.run(
+    # Only reviewed repository policy commands; never release/event input.
+    result = subprocess.run(  # nosec B603
         args,
         cwd=ROOT,
         check=True,
@@ -210,6 +213,18 @@ def arguments() -> argparse.Namespace:
     subs.add_parser("doctor", help="Read release environment configuration")
     resolve = subs.add_parser("resolve", help=argparse.SUPPRESS)
     resolve.add_argument("--version", default="")
+    prepare = subs.add_parser(
+        "prepare-version", help="Synchronize version files or open a preparation PR"
+    )
+    choice = prepare.add_mutually_exclusive_group()
+    choice.add_argument("--version", default="")
+    choice.add_argument(
+        "--bump",
+        choices=["next-patch", "patch", "minor", "major"],
+        default="next-patch",
+    )
+    prepare.add_argument("--pr", action="store_true")
+    prepare.add_argument("--dry-run", action="store_true")
     collect = subs.add_parser("collect", help=argparse.SUPPRESS)
     collect.add_argument("source", choices=[".release-download"])
     collect.add_argument("destination", choices=[".release-assets"])
@@ -228,34 +243,89 @@ def package(args: argparse.Namespace, config: dict) -> None:
     run("bash", script, version, args.channel)
 
 
+def download_attempt(entry: Path) -> tuple[str, int] | None:
+    """Identify an artifact directory that carries its workflow attempt number."""
+    matched = UPLOAD.fullmatch(entry.name) if entry.is_dir() else None
+    return (matched["artifact"], int(matched["attempt"])) if matched else None
+
+
+def downloaded_entries(source: Path) -> list[Path]:
+    """Keep each downloaded artifact's newest attempt of this workflow run.
+
+    A failed-only rerun executes only the failed jobs, so the uploads of the jobs
+    that succeeded stay in an earlier attempt. Older attempts of the same
+    artifact never contribute bytes to the newest one. A single artifact is
+    extracted directly into the download root instead of its own directory.
+    """
+    chosen: dict[str, tuple[int, Path]] = {}
+    direct: list[Path] = []
+    for entry in sorted(source.iterdir(), key=lambda path: path.name):
+        if entry.is_symlink():
+            raise ValueError(f"Symlink asset: {entry}")
+        attempt = download_attempt(entry)
+        if attempt is None:
+            direct.append(entry)
+            continue
+        artifact, number = attempt
+        if artifact not in chosen or number > chosen[artifact][0]:
+            chosen[artifact] = (number, entry)
+    return [*direct, *(path for _, path in chosen.values())]
+
+
+def require_asset_directories(source: Path, destination: Path) -> None:
+    """Refuse symlinked roots and a run whose downloads never happened."""
+    if source.is_symlink() or destination.is_symlink():
+        raise ValueError(
+            "Artifact directories must be real directories inside the checkout"
+        )
+    if not source.is_dir():
+        raise ValueError(
+            "No build artifacts were downloaded for this run; the uploads expired "
+            "or never happened, so re-run all jobs"
+        )
+
+
+def entry_asset_files(entry: Path) -> list[Path]:
+    """List the regular files of one downloaded artifact entry."""
+    files = []
+    for file in entry.rglob("*") if entry.is_dir() else (entry,):
+        if file.is_symlink():
+            raise ValueError(f"Symlink asset: {file}")
+        if file.is_file():
+            files.append(file)
+    return files
+
+
+def collect_asset_files(source: Path) -> list[Path]:
+    """List regular downloaded assets, refusing symlinks and duplicate names."""
+    files = []
+    seen = set()
+    for entry in downloaded_entries(source):
+        for file in entry_asset_files(entry):
+            if file.name.casefold() in seen:
+                raise ValueError(
+                    f"Duplicate asset basename across platforms: {file.name}"
+                )
+            seen.add(file.name.casefold())
+            files.append(file)
+    if not files:
+        raise ValueError("No build assets were downloaded")
+    return files
+
+
 def collect_assets() -> None:
     """Flatten downloaded CI artifacts using only fixed repository directories."""
     source = ROOT / ".release-download"
     destination = ROOT / ".release-assets"
-    if source.is_symlink() or not source.is_dir() or destination.is_symlink():
-        raise ValueError(
-            "Artifact directories must be real directories inside the checkout"
-        )
-    files = []
-    seen = set()
-    for file in source.rglob("*"):
-        if file.is_symlink():
-            raise ValueError(f"Symlink asset: {file}")
-        if not file.is_file():
-            continue
-        if file.name.casefold() in seen:
-            raise ValueError(f"Duplicate asset basename across platforms: {file.name}")
-        seen.add(file.name.casefold())
-        files.append(file)
-    if not files:
-        raise ValueError("No build assets were downloaded")
+    require_asset_directories(source, destination)
+    files = collect_asset_files(source)
     destination.mkdir(exist_ok=False)
     for file in files:
         shutil.copyfile(file, destination / file.name)
 
 
 def doctor(config: dict) -> None:
-    """Report whether stable publication has configured environment reviewers."""
+    """Report the release environment and whether it asks for a manual approval."""
     repo = repository(config)
     if config.get("mode") == "validation-only":
         print(
@@ -270,21 +340,20 @@ def doctor(config: dict) -> None:
         )
         return
     environment = gh_json("api", f"repos/{repo}/environments/release")
+    if environment.get("name") != "release":
+        raise ValueError("The release environment is missing before stable publication")
     reviewers = [
         rule
         for rule in environment.get("protection_rules", [])
         if rule.get("type") == "required_reviewers" and rule.get("reviewers")
     ]
-    if not reviewers:
-        raise ValueError(
-            "Environment 'release' must have required reviewers before stable publication"
-        )
     print(
         json.dumps(
             {
                 "repository": repo,
                 "release_environment": environment["html_url"],
-                "reviewers_configured": True,
+                "reviewers_configured": bool(reviewers),
+                "manual_approval_required": bool(reviewers),
             },
             indent=2,
         )
@@ -319,6 +388,23 @@ def execute(args: argparse.Namespace, config: dict) -> None:
         package(args, config)
     elif args.command == "resolve":
         print(resolve_version(config, args.version))
+    elif args.command == "prepare-version":
+        if not config.get("versioning"):
+            raise ValueError(
+                "Version preparation requires the versioning policy extension"
+            )
+        # Legacy validation-only clients do not include versioning modules.
+        # pylint: disable-next=import-outside-toplevel
+        if __package__:
+            from .prepare_version import prepare
+        else:
+            from prepare_version import prepare
+
+        print(
+            json.dumps(
+                prepare(ROOT, args.version, args.bump, args.pr, args.dry_run), indent=2
+            )
+        )
     elif args.command == "collect":
         collect_assets()
     elif args.command == "status":
