@@ -13,7 +13,7 @@ permissions:
 jobs:
   validate:
     name: Repository validation
-    uses: victron-venus/venus-os-ci-toolkit/.github/workflows/runner-ladder.yml@11c05223873311e92eb28c458052b9e0aeb7289f
+    uses: victron-venus/venus-os-ci-toolkit/.github/workflows/runner-ladder.yml@a1cdada99d267dc71fb75e443fa80cc2eef7647d
     permissions:
       contents: read
       actions: write
