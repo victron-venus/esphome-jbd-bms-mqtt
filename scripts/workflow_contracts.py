@@ -21,6 +21,33 @@ QUALITY_GATE = "quality-gate.yml"
 RELEASE_PIPELINE = "release-pipeline.yml"
 LOCAL_WORKFLOW_PREFIX = "./.github/workflows/"
 WORKFLOWS_DIRECTORY = ".github/workflows"
+SONAR_PROPERTIES = ".sonarcloud.properties"
+SONAR_ORGANIZATION = "sonar.organization"
+SONAR_MULTICRITERIA = "sonar.issue.ignore.multicriteria"
+# Rule repositories accepted in a tracked SonarCloud settings file. A misspelled
+# repository such as "shelldre" would otherwise silence the entry without any
+# error from SonarCloud, which only answers "Rule not found" through its API.
+SONAR_RULE_REPOSITORIES = frozenset(
+    {
+        "Web",
+        "cfamily",
+        "csharpsquid",
+        "docker",
+        "githubactions",
+        "go",
+        "java",
+        "javascript",
+        "kotlin",
+        "php",
+        "python",
+        "pythonsecurity",
+        "rust",
+        "shell",
+        "swift",
+        "terraform",
+        "typescript",
+    }
+)
 
 
 class UniqueKeyLoader(yaml.BaseLoader):
@@ -569,8 +596,126 @@ def validate_automatic_push_admission(policy, workflows):
         validate_workflow(policy, workflows.get(RELEASE_PIPELINE, {}))
 
 
+def sonar_multicriteria(text):
+    """Split a SonarCloud settings file into list declarations and entries."""
+    declarations = []
+    entries = {}
+    for number, line in enumerate(text.splitlines(), start=1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        key, _, value = stripped.partition("=")
+        key = key.strip()
+        value = value.strip()
+        if key == SONAR_MULTICRITERIA:
+            declarations.append((number, value))
+        elif key.startswith(SONAR_MULTICRITERIA + "."):
+            name, _, field = key[len(SONAR_MULTICRITERIA) + 1 :].rpartition(".")
+            if name and field in {"ruleKey", "resourceKey"}:
+                entries.setdefault(name, {})[field] = (value, number)
+    return declarations, entries
+
+
+def sonar_multicriteria_problems(text):
+    """List the reasons the multicriteria block cannot do what it claims."""
+    declarations, entries = sonar_multicriteria(text)
+    problems = []
+    if len(declarations) > 1:
+        lines = ", ".join(str(number) for number, _ in declarations)
+        problems.append(
+            f"{SONAR_PROPERTIES}: the multicriteria list is declared {len(declarations)} "
+            f"times (lines {lines}); a later declaration hides the earlier entries"
+        )
+    if declarations:
+        declared = [name.strip() for name in declarations[-1][1].split(",")]
+        declared = [name for name in declared if name]
+        repeated = sorted({name for name in declared if declared.count(name) > 1})
+        if repeated:
+            problems.append(
+                f"{SONAR_PROPERTIES}: the multicriteria list names {', '.join(repeated)} "
+                "more than once"
+            )
+        unlisted = sorted(set(entries) - set(declared))
+        if unlisted:
+            problems.append(
+                f"{SONAR_PROPERTIES}: entries {', '.join(unlisted)} are written in the "
+                f"file but missing from the {SONAR_MULTICRITERIA} list"
+            )
+        unnamed = sorted(set(declared) - set(entries))
+        if unnamed:
+            problems.append(
+                f"{SONAR_PROPERTIES}: the {SONAR_MULTICRITERIA} list names "
+                f"{', '.join(unnamed)} with no ruleKey and resourceKey"
+            )
+    elif entries:
+        problems.append(
+            f"{SONAR_PROPERTIES}: multicriteria entries exist but the "
+            f"{SONAR_MULTICRITERIA} list is missing"
+        )
+    for name, fields in sorted(entries.items()):
+        for field in ("ruleKey", "resourceKey"):
+            if field not in fields:
+                problems.append(f"{SONAR_PROPERTIES}: entry {name} has no {field}")
+        if "ruleKey" not in fields:
+            continue
+        rule_key, number = fields["ruleKey"]
+        repository, separator, rule = rule_key.partition(":")
+        if not separator or not rule:
+            problems.append(
+                f"{SONAR_PROPERTIES}:{number}: {rule_key} is not a rule key of the form "
+                "<repository>:<rule>"
+            )
+        elif repository not in SONAR_RULE_REPOSITORIES:
+            problems.append(
+                f"{SONAR_PROPERTIES}:{number}: unknown rule repository '{repository}' "
+                f"in {rule_key}"
+            )
+    return problems
+
+
+def validate_sonar_multicriteria(directory: Path) -> None:
+    """Reject multicriteria entries that SonarCloud would silently ignore."""
+    path = directory / SONAR_PROPERTIES
+    if not path.exists():
+        return
+    problems = sonar_multicriteria_problems(path.read_text())
+    if problems:
+        raise ValueError("\n".join(problems))
+
+
+def sonar_organization_problems(text, repository):
+    """List the organisation declarations that cannot scan this repository."""
+    owner = repository.partition("/")[0]
+    problems = []
+    for number, line in enumerate(text.splitlines(), start=1):
+        key, separator, value = line.partition("=")
+        if separator and key.strip() == SONAR_ORGANIZATION and value.strip() != owner:
+            problems.append(
+                f"{SONAR_PROPERTIES}:{number}: {SONAR_ORGANIZATION} is "
+                f"'{value.strip()}' but the repository owner is '{owner}' "
+                f"({repository})"
+            )
+    return problems
+
+
+def validate_sonar_organization(directory: Path, repository: str) -> None:
+    """Reject an organisation that would scan into another owner's projects.
+
+    Automatic analysis takes the project from its own binding and ignores this
+    line, so a wrong value reports nothing there; the scanner reads it, so a
+    repository that moved between organisations would analyse into the old one.
+    """
+    path = directory / SONAR_PROPERTIES
+    if not path.exists():
+        return
+    problems = sonar_organization_problems(path.read_text(), repository)
+    if problems:
+        raise ValueError("\n".join(problems))
+
+
 def validate(directory: Path, *, actions_only=False) -> None:
-    """Reject duplicate validation triggers, missing gate jobs and mixed CodeQL pins."""
+    """Reject duplicate validation triggers, missing gate jobs, mixed CodeQL pins and
+    SonarCloud settings that cannot apply."""
     policy = json.loads((directory / ".release-policy.json").read_text())
     sources = {
         path.name: path.read_text()
@@ -584,6 +729,8 @@ def validate(directory: Path, *, actions_only=False) -> None:
     validate_codeql(workflows)
     validate_codeql_update_metadata(sources)
     validate_generator_pins(directory, workflows)
+    validate_sonar_multicriteria(directory)
+    validate_sonar_organization(directory, policy["repository"])
     if actions_only:
         return
     validate_automatic_push_admission(policy, workflows)
