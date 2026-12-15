@@ -304,5 +304,29 @@ steps:
                                 " goes unreported")
 
 
+class ReusableWorkflowTimeoutTests(unittest.TestCase):
+    """Every reusable template job that can hang declares its own ceiling."""
+
+    def test_each_reusable_job_with_a_runner_declares_a_timeout(self):
+        # A consumer that vendors a template runs it through
+        # workflow_contracts.py, which refuses a job that has runs-on and no
+        # timeout-minutes. The toolkit has to satisfy its own contract, or the
+        # refusal only appears after a consumer adopts the vendored copy.
+        untimed = []
+        for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+            workflow = yaml.load(path.read_text(), Loader=CONTRACTS.UniqueKeyLoader)  # nosec B506 - BaseLoader subclass, no object construction
+            triggers = workflow.get("on", workflow.get(True)) if isinstance(workflow, dict) else None
+            if not isinstance(triggers, dict) or "workflow_call" not in triggers:
+                continue
+            for name, job in (workflow.get("jobs") or {}).items():
+                if not isinstance(job, dict) or job.get("runs-on") is None:
+                    continue
+                # The consumer contract checks presence, not a literal: a
+                # timeout may be an expression that resolves per input.
+                if "timeout-minutes" not in job:
+                    untimed.append(f"{path.name}/{name}")
+        self.assertEqual(untimed, [], "reusable jobs need an explicit timeout-minutes")
+
+
 if __name__ == "__main__":
     unittest.main()
