@@ -80,11 +80,45 @@ PROTECTED_PARTS = {
     "vendor-bin",
 }
 MAX_DIFF_BYTES = 8 * 1024 * 1024
+MAX_SURFACE_PATHS = 64
 
 
 def decision(run, reason):
     """Return the stable function/CLI output contract without exposing file data."""
     return {"run": run, "reason": reason}
+
+
+def platform_decision(required, reason):
+    """Return the second verdict's own contract, kept apart from the first one."""
+    return {"platform": required, "reason": reason}
+
+
+def surface_path(path):
+    """Validate an exact file, or a directory written with its trailing slash."""
+    if not isinstance(path, str):
+        return False
+    if path.endswith("/"):
+        directory = path[:-1]
+        return bool(directory) and literal_path(directory)
+    return literal_path(path)
+
+
+def validate_surface(paths):
+    """Require a bounded, unique set of exact files and directory prefixes."""
+    if not isinstance(paths, (list, tuple)) or len(paths) > MAX_SURFACE_PATHS:
+        raise ValueError("Expected a bounded array of surface paths")
+    if not all(surface_path(path) for path in paths) or len(set(paths)) != len(paths):
+        raise ValueError("Expected unique exact paths or directory prefixes")
+    return frozenset(paths)
+
+
+def in_surface(path, surface):
+    """An exact file, or anything beneath a directory entry written with a slash."""
+    return any(
+        path == entry or (entry.endswith("/") and path.startswith(entry))
+        for entry in surface
+    )
+
 
 
 def literal_path(path):
@@ -236,40 +270,134 @@ def classify_diff(raw, explicit, required):
     return decision(False, "documentation-only")
 
 
-# The function mirrors the workflow's event and two explicit policy lists.
+# pylint: disable-next=too-many-return-statements
+def classify_platform(raw, surface):
+    """Answer only whether the complete diff can have reached a declared surface.
+
+    The question is deliberately narrower than full validation: a leg exists to
+    observe something concrete, so a diff that provably touches none of it cannot
+    change what that leg would report. Everything this cannot parse requests the
+    legs, and an undeclared surface always does.
+    """
+    if not surface:
+        return platform_decision(True, "no-platform-surface")
+    if not raw:
+        return platform_decision(True, "empty-diff")
+    if len(raw) > MAX_DIFF_BYTES or not raw.endswith(b"\0"):
+        return platform_decision(True, "invalid-diff")
+    records = raw[:-1].split(b"\0")
+    if len(records) % 2:
+        return platform_decision(True, "invalid-diff")
+    ordinary = {
+        b"A": (b"000000", b"100644"),
+        b"D": (b"100644", b"000000"),
+        b"M": (b"100644", b"100644"),
+    }
+    for position in range(0, len(records), 2):
+        fields = records[position].split()
+        if len(fields) != 5 or not fields[0].startswith(b":"):
+            return platform_decision(True, "invalid-diff")
+        before, after, old_hash, new_hash, status = fields
+        if not all(
+            REVISION.fullmatch(value.decode("ascii")) for value in (old_hash, new_hash)
+        ) or ordinary.get(status) != (before[1:], after):
+            return platform_decision(True, "non-regular-or-mode-change")
+        if in_surface(records[position + 1].decode("utf-8"), surface):
+            return platform_decision(True, "platform-surface-change")
+    return platform_decision(False, "outside-platform-surface")
+
+
+
+# The function mirrors the workflow's event and explicit policy lists.
 # pylint: disable-next=too-many-arguments,too-many-return-statements
+def observe(
+    repo,
+    event_name,
+    event,
+    documentation_paths,
+    required_paths,
+    platform_paths,
+    force,
+):
+    """Read one complete diff and answer both questions from the same bytes."""
+
+    def refused(reason):
+        return decision(True, reason), platform_decision(True, reason)
+
+    if force:
+        return refused("forced")
+    if event_name not in ("pull_request", "merge_group", "push"):
+        return refused("unsupported-event")
+    if not isinstance(documentation_paths, (list, tuple)) or not all(
+        document_name(path) for path in documentation_paths
+    ):
+        return refused("invalid-documentation-paths")
+    if not isinstance(required_paths, (list, tuple)) or not all(
+        literal_path(path) for path in required_paths
+    ):
+        return refused("invalid-required-paths")
+    try:
+        surface = validate_surface(platform_paths)
+    except ValueError:
+        return decision(True, "invalid-platform-paths"), platform_decision(
+            True, "invalid-platform-paths"
+        )
+    try:
+        base, head, separator = event_revisions(event_name, event)
+    except (KeyError, TypeError, ValueError):
+        return refused("invalid-revisions")
+    try:
+        if git(repo, "shallow").strip() != b"false":
+            return refused("incomplete-history")
+        for revision in (base, head):
+            if git(repo, "commit-type", revision).strip() != b"commit":
+                return refused("invalid-revisions")
+        raw = git(repo, "diff", f"{base}{separator}{head}")
+        return (
+            classify_diff(raw, frozenset(documentation_paths), frozenset(required_paths)),
+            classify_platform(raw, surface),
+        )
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return refused("git-error")
+
+
 def classify(
     repo, event_name, event, documentation_paths=(), *, required_paths=(), force=False
 ):
     """Return {run: bool, reason: str}; uncertainty always requests full CI."""
-    if force:
-        return decision(True, "forced")
-    if event_name not in ("pull_request", "merge_group", "push"):
-        return decision(True, "unsupported-event")
-    if not isinstance(documentation_paths, (list, tuple)) or not all(
-        document_name(path) for path in documentation_paths
-    ):
-        return decision(True, "invalid-documentation-paths")
-    if not isinstance(required_paths, (list, tuple)) or not all(
-        literal_path(path) for path in required_paths
-    ):
-        return decision(True, "invalid-required-paths")
-    try:
-        base, head, separator = event_revisions(event_name, event)
-    except (KeyError, TypeError, ValueError):
-        return decision(True, "invalid-revisions")
-    try:
-        if git(repo, "shallow").strip() != b"false":
-            return decision(True, "incomplete-history")
-        for revision in (base, head):
-            if git(repo, "commit-type", revision).strip() != b"commit":
-                return decision(True, "invalid-revisions")
-        raw = git(repo, "diff", f"{base}{separator}{head}")
-        return classify_diff(
-            raw, frozenset(documentation_paths), frozenset(required_paths)
-        )
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return decision(True, "git-error")
+    return observe(
+        repo, event_name, event, documentation_paths, required_paths, (), force
+    )[0]
+
+
+# pylint: disable-next=too-many-arguments
+def scope(
+    repo,
+    event_name,
+    event,
+    documentation_paths=(),
+    *,
+    required_paths=(),
+    platform_paths=(),
+    force=False,
+):
+    """Return both verdicts: full validation, and platform-surface coverage."""
+    run, platform = observe(
+        repo,
+        event_name,
+        event,
+        documentation_paths,
+        required_paths,
+        platform_paths,
+        force,
+    )
+    return {
+        "run": run["run"],
+        "reason": run["reason"],
+        "platform": platform["platform"],
+        "platform_reason": platform["reason"],
+    }
+
 
 
 def json_paths(value, repeated):
@@ -280,38 +408,53 @@ def json_paths(value, repeated):
     return repeated + paths
 
 
+def refused_scope(reason):
+    """One malformed input refuses both questions, naming only the reason."""
+    return {
+        "run": True,
+        "reason": reason,
+        "platform": True,
+        "platform_reason": reason,
+    }
+
+
 def from_arguments(args):
     """Interpret workflow arguments without making malformed inputs a skip."""
     if args.force or args.event_name not in ("pull_request", "merge_group", "push"):
-        return classify(args.repo, args.event_name, None, force=args.force)
+        return scope(args.repo, args.event_name, None, force=args.force)
     try:
         documentation_paths = json_paths(
             args.documentation_paths_json, args.documentation_path
         )
     except (TypeError, ValueError):
-        return decision(True, "invalid-documentation-paths")
+        return refused_scope("invalid-documentation-paths")
     try:
         required_paths = json_paths(args.required_paths_json, args.require_path)
     except (TypeError, ValueError):
-        return decision(True, "invalid-required-paths")
+        return refused_scope("invalid-required-paths")
+    try:
+        platform_paths = json_paths(args.platform_paths_json, args.platform_path)
+    except (TypeError, ValueError):
+        return refused_scope("invalid-platform-paths")
     try:
         # The runner selects its event file; CLI values cannot choose a file to read.
         event = json.loads(
             Path(os.environ.get("GITHUB_EVENT_PATH", "")).read_text(encoding="utf-8")
         )
     except (OSError, ValueError):
-        return decision(True, "invalid-event-file")
-    return classify(
+        return refused_scope("invalid-event-file")
+    return scope(
         args.repo,
         args.event_name,
         event,
         documentation_paths,
         required_paths=required_paths,
+        platform_paths=platform_paths,
     )
 
 
 def main(argv=None):
-    """Print JSON and append the two stable, single-line GitHub job outputs."""
+    """Print JSON and append the stable, single-line GitHub job outputs."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", default=".")
     parser.add_argument("--event-name", default=os.environ.get("GITHUB_EVENT_NAME", ""))
@@ -319,6 +462,8 @@ def main(argv=None):
     parser.add_argument("--documentation-paths-json", default="[]")
     parser.add_argument("--require-path", action="append", default=[])
     parser.add_argument("--required-paths-json", default="[]")
+    parser.add_argument("--platform-path", action="append", default=[])
+    parser.add_argument("--platform-paths-json", default="[]")
     parser.add_argument("--force", action="store_true")
     args = parser.parse_args(argv)
     result = from_arguments(args)
@@ -329,7 +474,10 @@ def main(argv=None):
         try:
             with open(output_path, "a", encoding="utf-8") as output:
                 output.write(
-                    f"run={str(result['run']).lower()}\nreason={result['reason']}\n"
+                    f"run={str(result['run']).lower()}\n"
+                    f"reason={result['reason']}\n"
+                    f"platform={str(result['platform']).lower()}\n"
+                    f"platform_reason={result['platform_reason']}\n"
                 )
         except OSError:
             print("change-scope: cannot write GitHub outputs", file=sys.stderr)
