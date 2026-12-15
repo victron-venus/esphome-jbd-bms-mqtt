@@ -111,6 +111,18 @@ def resolve_version(config: dict, requested: str = "") -> str:
         return requested
     if config.get("version"):
         return base_version(config["version"])
+    state = config.get("version_state") or (config.get("versioning") or {}).get("version_state") or {}
+    if state.get("file"):
+        authored = (ROOT / state["file"]).read_text().strip()
+        if not VERSION.fullmatch(authored):
+            # A stamped build tree carries the frozen candidate identity over
+            # that file, so the plan is the only place the base still exists.
+            plan = ROOT / ".release-plan.json"
+            if plan.is_file():
+                # The notes and tags are keyed on the base, not the candidate.
+                return json.loads(plan.read_text())["base_version"]
+            raise ValueError(f"Authored version must be X.Y.Z, got {authored!r}")
+        return authored
     if config.get("version_file"):
         return metadata_version(ROOT / config["version_file"])
     if config.get("version_from_tags"):
