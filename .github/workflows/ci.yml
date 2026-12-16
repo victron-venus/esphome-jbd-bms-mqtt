@@ -11,7 +11,7 @@ jobs:
     permissions:
       contents: read
       actions: write
-    uses: victron-venus/venus-os-ci-toolkit/.github/workflows/runner-ladder.yml@955981c512347726b9bd415de65e5248ce31ccea
+    uses: victron-venus/venus-os-ci-toolkit/.github/workflows/runner-ladder.yml@4ca9fd7be6ebb96a1dc3f5a26e1e6f0f325b612f
     with:
       gate-name: ESPHome Config Validation & Compile
       python-version: "3.12"
