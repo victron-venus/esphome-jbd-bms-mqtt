@@ -1,6 +1,6 @@
 {
   "provenance": {
-    "toolkit_revision": "4ca9fd7be6ebb96a1dc3f5a26e1e6f0f325b612f"
+    "toolkit_revision": "ac435cf0038e3f886abe660ec34c8d769ce0d505"
   },
   "repository": "victron-venus/esphome-jbd-bms-mqtt",
   "mode": "validation-only",
