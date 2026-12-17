@@ -21,9 +21,14 @@ faster queue cleanup. Keep the separate release publication and signing guards
 unchanged: cancellation must still stop those operations.
 
 The optional `change_scope` policy provides exact `documentation_paths`, exact
-`required_paths` for documentation used as a build input, and
-`always_validate_workflows` for independently required checks. Documentation paths
-cannot exempt source, tests, fixtures, build configuration or dependencies.
+`required_paths` for documentation used as a build input,
+`always_validate_workflows` for independently required checks, and
+`platform_paths` naming the exact files and directory prefixes a compiled or
+browser leg observes. The scope job answers a third question from the same diff:
+`platform` is `true` unless the complete change provably touches none of that
+surface, so a consumer that declares nothing keeps every leg running and only the
+consumer can narrow it. Documentation paths cannot exempt source, tests,
+fixtures, build configuration or dependencies.
 Documentation-only PRs may skip expensive validation after explicit opt-in.
 Main-branch release pushes, manual dispatch and scheduled runs keep full
 preparation and qualification. A newer automatic run supersedes unfinished
