@@ -24,7 +24,7 @@ permissions:
 jobs:
   scope:
     name: Change scope
-    runs-on: ${{ fromJSON((((contains(fromJSON('["pull_request","pull_request_target","pull_request_review"]'), github.event_name) && github.event.pull_request.head.repo.full_name == github.repository) || (contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))) && github.event.repository.private == true && vars.CI_RUNNER_CONTROL_LABELS != '' && vars.CI_RUNNER_CONTROL_LABELS) || vars.CI_METADATA_LABELS != '' && vars.CI_METADATA_LABELS || (((contains(fromJSON('["pull_request","pull_request_target","pull_request_review"]'), github.event_name) && github.event.pull_request.head.repo.full_name == github.repository) || (contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))) && (github.event.repository.private == true && (vars.CI_RUNNER_PIN_METADATA != '' && vars.CI_RUNNER_PIN_METADATA))) || (((contains(fromJSON('["pull_request","pull_request_target","pull_request_review"]'), github.event_name) && github.event.pull_request.head.repo.full_name == github.repository) || (contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))) && (vars.CI_RUNNER_METADATA_LABELS != '' && vars.CI_RUNNER_METADATA_LABELS)) || (vars.CI_RUNNER_HOSTED_LABELS != '' && vars.CI_RUNNER_HOSTED_LABELS) || (github.event.repository.private == true && (vars.CI_RUNNER_LABELS == '' && '["private-runner-not-configured"]' || '["untrusted-event-refused"]')) || '["ubuntu-24.04"]') }}
+    runs-on: ${{ fromJSON((github.event.repository.private != true || (vars.CI_HOSTED_RUNNERS_ENABLED != 'false' && vars.CI_RUNNER_HOSTED_BUDGET != 'exhausted' && vars.CI_HOSTED_BUDGET != 'exhausted')) && '["ubuntu-24.04"]' || (((contains(fromJSON('["pull_request","pull_request_target","pull_request_review"]'), github.event_name) && github.event.pull_request.head.repo.full_name == github.repository) || (contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))) && github.event.repository.private == true && vars.CI_RUNNER_CONTROL_LABELS != '' && vars.CI_RUNNER_CONTROL_LABELS) || vars.CI_METADATA_LABELS != '' && vars.CI_METADATA_LABELS || (((contains(fromJSON('["pull_request","pull_request_target","pull_request_review"]'), github.event_name) && github.event.pull_request.head.repo.full_name == github.repository) || (contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))) && (github.event.repository.private == true && (vars.CI_RUNNER_PIN_METADATA != '' && vars.CI_RUNNER_PIN_METADATA))) || (((contains(fromJSON('["pull_request","pull_request_target","pull_request_review"]'), github.event_name) && github.event.pull_request.head.repo.full_name == github.repository) || (contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))) && (vars.CI_RUNNER_METADATA_LABELS != '' && vars.CI_RUNNER_METADATA_LABELS)) || (vars.CI_RUNNER_HOSTED_LABELS != '' && vars.CI_RUNNER_HOSTED_LABELS) || (github.event.repository.private == true && (vars.CI_RUNNER_LABELS == '' && '["private-runner-not-configured"]' || '["untrusted-event-refused"]')) || '["ubuntu-24.04"]') }}
     timeout-minutes: 5
     outputs:
       run: ${{ steps.scope.outputs.run }}
@@ -127,7 +127,7 @@ jobs:
       - check-4
       - workflow-contracts
     if: ${{ always() }}
-    runs-on: ${{ fromJSON((((contains(fromJSON('["pull_request","pull_request_target","pull_request_review"]'), github.event_name) && github.event.pull_request.head.repo.full_name == github.repository) || (contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))) && github.event.repository.private == true && vars.CI_RUNNER_CONTROL_LABELS != '' && vars.CI_RUNNER_CONTROL_LABELS) || vars.CI_METADATA_LABELS != '' && vars.CI_METADATA_LABELS || (((contains(fromJSON('["pull_request","pull_request_target","pull_request_review"]'), github.event_name) && github.event.pull_request.head.repo.full_name == github.repository) || (contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))) && (github.event.repository.private == true && (vars.CI_RUNNER_PIN_METADATA != '' && vars.CI_RUNNER_PIN_METADATA))) || (((contains(fromJSON('["pull_request","pull_request_target","pull_request_review"]'), github.event_name) && github.event.pull_request.head.repo.full_name == github.repository) || (contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))) && (vars.CI_RUNNER_METADATA_LABELS != '' && vars.CI_RUNNER_METADATA_LABELS)) || (vars.CI_RUNNER_HOSTED_LABELS != '' && vars.CI_RUNNER_HOSTED_LABELS) || (github.event.repository.private == true && (vars.CI_RUNNER_LABELS == '' && '["private-runner-not-configured"]' || '["untrusted-event-refused"]')) || '["ubuntu-24.04"]') }}
+    runs-on: ${{ fromJSON((github.event.repository.private != true || (vars.CI_HOSTED_RUNNERS_ENABLED != 'false' && vars.CI_RUNNER_HOSTED_BUDGET != 'exhausted' && vars.CI_HOSTED_BUDGET != 'exhausted')) && '["ubuntu-24.04"]' || (((contains(fromJSON('["pull_request","pull_request_target","pull_request_review"]'), github.event_name) && github.event.pull_request.head.repo.full_name == github.repository) || (contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))) && github.event.repository.private == true && vars.CI_RUNNER_CONTROL_LABELS != '' && vars.CI_RUNNER_CONTROL_LABELS) || vars.CI_METADATA_LABELS != '' && vars.CI_METADATA_LABELS || (((contains(fromJSON('["pull_request","pull_request_target","pull_request_review"]'), github.event_name) && github.event.pull_request.head.repo.full_name == github.repository) || (contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))) && (github.event.repository.private == true && (vars.CI_RUNNER_PIN_METADATA != '' && vars.CI_RUNNER_PIN_METADATA))) || (((contains(fromJSON('["pull_request","pull_request_target","pull_request_review"]'), github.event_name) && github.event.pull_request.head.repo.full_name == github.repository) || (contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))) && (vars.CI_RUNNER_METADATA_LABELS != '' && vars.CI_RUNNER_METADATA_LABELS)) || (vars.CI_RUNNER_HOSTED_LABELS != '' && vars.CI_RUNNER_HOSTED_LABELS) || (github.event.repository.private == true && (vars.CI_RUNNER_LABELS == '' && '["private-runner-not-configured"]' || '["untrusted-event-refused"]')) || '["ubuntu-24.04"]') }}
     timeout-minutes: 5
     steps:
       - name: Harden the runner (Audit all outbound calls)
@@ -143,7 +143,8 @@ jobs:
           results = json.loads(os.environ['RESULTS'])
           expected = ['check-0', 'check-1', 'check-2', 'check-3', 'check-4', 'scope', 'workflow-contracts']
           always = ['check-2', 'check-3', 'scope', 'workflow-contracts']
-          if set(results) != set(expected):
+          prerequisites = {'check-0': ('scope', 'workflow-contracts'), 'check-1': ('scope', 'workflow-contracts'), 'check-2': ('scope', 'workflow-contracts'), 'check-3': ('scope', 'workflow-contracts'), 'check-4': ('scope', 'workflow-contracts'), 'scope': (), 'workflow-contracts': ('scope',)}
+          if set(results) != set(expected) or set(prerequisites) != set(expected):
               raise SystemExit('Validation job inventory differs')
           scope = results['scope']
           outputs = scope.get('outputs', {})
@@ -152,12 +153,21 @@ jobs:
               raise SystemExit('Change scope did not succeed')
           if run == 'false' and outputs.get('reason') != 'documentation-only':
               raise SystemExit('Unproven documentation-only scope')
-          failed = {}
-          for name, value in results.items():
+          failed, not_started = {}, {}
+          for name, waited_on in prerequisites.items():
+              result = results[name]['result']
               wanted = 'success' if run == 'true' or name in always else 'skipped'
-              if value['result'] != wanted:
-                  failed[name] = {'actual': value['result'], 'expected': wanted}
+              if result == wanted:
+                  continue
+              blockers = [job for job in waited_on if results[job]['result'] != 'success']
+              if result == 'skipped' and blockers:
+                  not_started[name] = blockers[0]
+              else:
+                  failed[name] = {'actual': result, 'expected': wanted}
           if failed:
-              raise SystemExit(f'Validation did not pass: {failed}')
+              message = f'Validation did not pass: {failed}'
+              if not_started:
+                  message += (f'; never started behind a prerequisite that did not succeed: {not_started}')
+              raise SystemExit(message)
           print('Documentation-only: required checks passed; build checks skipped.' if run == 'false' else 'All validation workflows passed.')
           PY
