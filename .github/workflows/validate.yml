@@ -20,6 +20,11 @@ jobs:
     with:
       gate-name: Repository validation
       python-version: "3.12"
+      # `tests/test_battery_telemetry.py` analyzes C++ with Clang and
+      # `tests/test_fuzz_replay.py` builds with the compiler `.github/fuzz.json`
+      # declares, which is `clang++`. The private pool's image is measured to carry
+      # none, so the ladder hands this suite to a tier that can compile it.
+      platform-tools: clang++
       # What the replaced job installed before running the suite.
       setup-command: |
         # Install pinned syntax parser
