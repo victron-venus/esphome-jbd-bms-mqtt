@@ -752,6 +752,40 @@ def validate_platform_scope(workflows) -> None:
             )
 
 
+def pull_request_types(workflow):
+    """The pull_request activity types a workflow runs on, or None if it runs on all.
+
+    A workflow that names only closing types runs *after* the pull request is over: it
+    has no head to judge and no check that could be required of the merge, because the
+    merge has already happened. That is a different trigger from `pull_request` and it
+    is read from the document rather than assumed, so a workflow that adds `opened` or
+    `synchronize` later is a pull-request validator again without anyone remembering.
+    """
+    triggers = workflow.get("on") or {}
+    if not isinstance(triggers, dict):
+        return None
+    if "pull_request" not in triggers:
+        return set()
+    config = triggers["pull_request"] or {}
+    if not isinstance(config, dict):
+        # A bare `pull_request:` or a list of types runs on the default set, which
+        # includes opened and synchronize.
+        return None
+    types = config.get("types")
+    if not isinstance(types, list) or not types:
+        return None
+    return {str(value) for value in types}
+
+
+CLOSING_TYPES = {"closed"}
+
+
+def is_closing_only(workflow):
+    """Whether a workflow's pull_request trigger is only the closing of a pull request."""
+    types = pull_request_types(workflow)
+    return bool(types) and types <= CLOSING_TYPES
+
+
 def validate(directory: Path, *, actions_only=False) -> None:
     """Reject duplicate validation triggers, missing gate jobs, mixed CodeQL pins and
     SonarCloud settings that cannot apply."""
@@ -781,6 +815,10 @@ def validate(directory: Path, *, actions_only=False) -> None:
     for filename, workflow in workflows.items():
         if (
             "pull_request" in workflow.get("on", {})
+            # A closing event is not a verdict on a head: the merge is behind it, so it
+            # can be neither required nor a reason to refuse a promotion. Everything else
+            # that runs on a pull request must be inside the required gate.
+            and not is_closing_only(workflow)
             and filename not in visited
             and filename not in {QUALITY_GATE, "auto-approve.yml", "auto-merge.yml"}
         ):

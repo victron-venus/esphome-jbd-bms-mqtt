@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "source": "venus-os-ci-toolkit/scripts/install_release.py",
-  "revision": "9a977edbc5541e4238ea6978da31ce4f1747bf87",
+  "revision": "ef16a77cdbcd5b8e3073c91fcba7dc0dc2694a5d",
   "channel": "stable",
   "files": {
     ".github/requirements-workflow-contracts.txt": "e703144716a72ea91b993b49f9741535dab4c90ee55a69009852da4f70477506",
@@ -14,6 +14,6 @@
     "scripts/change_scope.py": "bbe924d8a807a0bfb0c8560b81c7664571568a6ee067fcad290821eef504ebc6",
     "scripts/release.py": "8468e09d07eb9e77e1c67b77d10dda1b34f40e3508cc282e6b1f8328ecbb23a9",
     "scripts/release_proven_head.py": "fdcbcfa3e5ea74e893a9412d4485e2ab0a177562a75c26a720af2486f61eee3a",
-    "scripts/workflow_contracts.py": "cb28c7df661f1e214b4891cce323be2c19ea668ae1690902810c86cea305714f"
+    "scripts/workflow_contracts.py": "be573e2066c952321ea0fab3ab55617d0c3a96253f050ca1f0d9482137348300"
   }
 }
