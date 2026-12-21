@@ -345,33 +345,79 @@ def validate_fuzz_pins(directory, workflows):
         raise ValueError("Fuzz workflow, runtime and policy toolkit_ref must match")
 
 
-def _callable_workflow(workflows, visited, filename, chain=()):
-    """Traverse callable workflows, retaining cycle detection before visited pruning."""
+def _callable_workflow(
+    workflows, visited, filename, chain=(), *, caller=None, gate_triggers=False
+):
+    """Traverse one validator and everything it reaches through a local `uses:`.
+
+    `caller` names the workflow whose job reaches this file through `uses:`, and
+    GitHub refuses such a reference unless the target declares an
+    `on.workflow_call` trigger, so that trigger is required whenever a caller
+    exists. A policy that does not declare `single_entry_ci` keeps its own CI
+    graph: it lists validators for the render to know about, and those files
+    start on the triggers they run on. They are entry points, so only what they
+    call is judged by the reusable-workflow rule.
+    """
     if filename in chain:
         raise ValueError(f"Recursive validation: {chain} -> {filename}")
     if filename in visited:
         return
+    if filename not in workflows:
+        raise ValueError(
+            f"{filename}: named in validation_workflows but .github/workflows/{filename} "
+            "does not exist, so nothing is validated under that name"
+        )
     workflow = workflows[filename]
-    triggers = workflow.get("on", {})
-    if not isinstance(triggers, dict) or "workflow_call" not in triggers:
-        raise ValueError(f"{filename}: missing workflow_call")
-    if set(triggers) - {"workflow_call", "workflow_dispatch"}:
-        raise ValueError(f"{filename}: validation must start through Quality gate")
+    triggers = workflow.get("on")
+    if not isinstance(triggers, dict):
+        triggers = {}
+    declared = ", ".join(sorted(triggers)) or "none"
+    if caller is not None and "workflow_call" not in triggers:
+        raise ValueError(
+            f"{filename}: {caller} calls it through `uses:`, and GitHub runs a called "
+            "workflow only when it declares an `on.workflow_call` trigger; this file "
+            f"declares {declared}"
+        )
+    if gate_triggers and set(triggers) - {"workflow_call", "workflow_dispatch"}:
+        # The gate closes on the conclusions of the jobs it needs, and a step of
+        # the gate cannot be required of the merge on its own. A validator that
+        # is not a job of the gate is therefore a red nobody blocks on, which is
+        # why one entry point earns one trigger set.
+        raise ValueError(
+            f"{filename}: validation must start through Quality gate: this policy "
+            "declares single_entry_ci, whose only required check is "
+            f"{QUALITY_GATE}, so the validators it calls may declare only "
+            f"workflow_call and workflow_dispatch; this file declares {declared}"
+        )
     visited.add(filename)
     for name, job in workflow.get("jobs", {}).items():
         reference = job.get("uses", "")
         if reference.startswith(LOCAL_WORKFLOW_PREFIX):
-            _callable_workflow(workflows, visited, reference.rsplit("/", 1)[-1], (*chain, filename))
+            _callable_workflow(
+                workflows,
+                visited,
+                reference.rsplit("/", 1)[-1],
+                (*chain, filename),
+                caller=filename,
+                gate_triggers=gate_triggers,
+            )
         elif "runs-on" in job and "timeout-minutes" not in job:
             raise ValueError(f"{filename}/{name}: an explicit timeout is required")
 
 
-def validate_graph(workflows, validators):
-    """Walk callable validators and enforce one orchestration entry point."""
+def validate_graph(workflows, validators, *, caller=None, gate_triggers=False):
+    """Walk configured validators and return every workflow reachable from them.
+
+    With `caller` the validators are callees of that workflow and must be
+    reusable workflows. Without it they are the entry points a repository that
+    keeps its own CI graph starts itself.
+    """
     visited = set()
 
     for filename in validators:
-        _callable_workflow(workflows, visited, filename)
+        _callable_workflow(
+            workflows, visited, filename, caller=caller, gate_triggers=gate_triggers
+        )
     return visited
 
 
@@ -546,7 +592,7 @@ def validate_release_channels(policy, workflows):
         from release_validation import channel_workflows, expected_results
 
     beta = channel_workflows(policy)
-    validate_graph(workflows, beta)
+    validate_graph(workflows, beta, caller=name, gate_triggers=True)
     wrapper = workflows.get(name, {})
     if wrapper.get("on") != {
         "workflow_call": {
@@ -786,9 +832,18 @@ def is_closing_only(workflow):
     return bool(types) and types <= CLOSING_TYPES
 
 
-def validate(directory: Path, *, actions_only=False) -> None:
+def validate(directory: Path, *, actions_only=False) -> str:
     """Reject duplicate validation triggers, missing gate jobs, mixed CodeQL pins and
-    SonarCloud settings that cannot apply."""
+    SonarCloud settings that cannot apply, and return what was checked.
+
+    Two CI models reach this reader. A policy that declares `single_entry_ci`
+    hands its whole graph to the toolkit: Quality gate is the only required
+    check, so every configured validator is a job of it and no other workflow may
+    run on a pull request. A policy that does not declare it keeps its own graph
+    and registers its own required checks, so its validators start on their own
+    triggers and the gate containment rules would ask a question the repository
+    never answered — those run only where the renderer wrote that gate.
+    """
     policy = json.loads((directory / ".release-policy.json").read_text())
     sources = {
         path.name: path.read_text()
@@ -804,14 +859,28 @@ def validate(directory: Path, *, actions_only=False) -> None:
     validate_generator_pins(directory, workflows)
     validate_sonar_multicriteria(directory)
     validate_sonar_organization(directory, policy["repository"])
+    single_entry = policy.get("single_entry_ci") is True
     if actions_only:
-        return
+        return "Actions, CodeQL and SonarCloud contracts are consistent."
     validate_automatic_push_admission(policy, workflows)
     validate_platform_scope(workflows)
     # A pipeline that records a proof must record it the way the renderer wrote it.
     from release_proven_head import validate_workflow as validate_proven_head
     validate_proven_head(workflows.get(RELEASE_PIPELINE, {}))
-    visited = validate_graph(workflows, policy["validation_workflows"])
+    visited = validate_graph(
+        workflows,
+        policy["validation_workflows"],
+        caller=QUALITY_GATE if single_entry else None,
+        gate_triggers=single_entry,
+    )
+    if not single_entry:
+        validate_release_channels(policy, workflows)
+        return (
+            "Actions, CodeQL and SonarCloud contracts are consistent. This policy does "
+            "not declare single_entry_ci, so the repository starts its own validators "
+            f"and the {QUALITY_GATE} containment rules, which only hold where the render "
+            "writes it as the required check, are not applied."
+        )
     for filename, workflow in workflows.items():
         if (
             "pull_request" in workflow.get("on", {})
@@ -822,7 +891,16 @@ def validate(directory: Path, *, actions_only=False) -> None:
             and filename not in visited
             and filename not in {QUALITY_GATE, "auto-approve.yml", "auto-merge.yml"}
         ):
-            raise ValueError(f"{filename}: PR validator is outside the required gate")
+            raise ValueError(
+                f"{filename}: PR validator is outside the required gate: this policy "
+                f"declares single_entry_ci, so {QUALITY_GATE} is the only required check "
+                "and every workflow that runs on a pull request must be a job of it — "
+                f"call it from the gate (a job with `uses: "
+                f"{LOCAL_WORKFLOW_PREFIX}{filename}`, listed in validation_workflows), "
+                "give it the triggers workflow_call and workflow_dispatch, or drop "
+                "single_entry_ci from .release-policy.json so the repository keeps its "
+                "own required checks"
+            )
     gate = workflows[QUALITY_GATE]["jobs"]
     expected = {
         f"./.github/workflows/{filename}" for filename in policy["validation_workflows"]
@@ -831,11 +909,18 @@ def validate(directory: Path, *, actions_only=False) -> None:
     actual = {job.get("uses") for job in gate.values() if "uses" in job}
     if actual != expected or set(gate["gate"].get("needs", [])) != set(gate) - {"gate"}:
         raise ValueError(
-            "CI gate must require every configured validator and contract job"
+            "CI gate must require every configured validator and contract job: "
+            f"validation_workflows and coverage configure {sorted(expected)}, "
+            f"{QUALITY_GATE} calls {sorted(actual)}, and its gate job needs "
+            f"{sorted(gate['gate'].get('needs', []))}"
         )
     if "workflow-contracts" not in gate:
-        raise ValueError("CI gate must include its configuration contracts")
+        raise ValueError(
+            f"{QUALITY_GATE}: this policy declares single_entry_ci, so the gate must "
+            "carry the workflow-contracts job that runs this reader; re-render the gate"
+        )
     validate_release_channels(policy, workflows)
+    return "CI entry point, timeouts and CodeQL pins are consistent."
 
 
 if __name__ == "__main__":
@@ -851,5 +936,4 @@ if __name__ == "__main__":
         validate_layout(Path.cwd())
         print("Workflow layout is accepted by strict configuration readers.")
     else:
-        validate(Path.cwd(), actions_only=arguments.actions_only)
-        print("CI entry point, timeouts and CodeQL pins are consistent.")
+        print(validate(Path.cwd(), actions_only=arguments.actions_only))
