@@ -320,8 +320,14 @@ def gate_script(job):
     return scripts[0]
 
 
-def apply(workflow, *, runners, upload, checkout, token):
-    """Run the proof first and keep the full gate as the fallback it falls back to."""
+def apply(workflow, *, runners, upload, checkout, token, due):
+    """Run the proof first and keep the full gate as the fallback it falls back to.
+
+    `due` is the caller's own clause for when the validators are owed. It is
+    passed in rather than restated here: the proof has to stand the gate down
+    exactly where the pipeline would otherwise run it, and a second copy of that
+    condition stops matching the moment the pipeline's own clause changes.
+    """
     jobs = workflow.get("jobs", {})
     checks = jobs.get("checks")
     gate = jobs.get("gate")
@@ -330,9 +336,7 @@ def apply(workflow, *, runners, upload, checkout, token):
     if checks.get("uses") not in (None, "./.github/workflows/quality-gate.yml"):
         raise ValueError("Proven heads require the shared quality gate")
     condition = (
-        "${{ !cancelled() && needs.prepare.result == 'success' && "
-        "(needs.prepare.outputs.build == 'true' || "
-        "needs.prepare.outputs.status == 'version-required') }}"
+        "${{ !cancelled() && needs.prepare.result == 'success' && " + due + " }}"
     )
     rebuilt = {}
     for name, job in jobs.items():
@@ -342,9 +346,9 @@ def apply(workflow, *, runners, upload, checkout, token):
     workflow["jobs"] = rebuilt
     checks["needs"] = ["prepare", PROVEN_JOB]
     rewritten = (checks.get("if") or "").replace(
-        "needs.prepare.outputs.status == 'version-required')) || ",
-        "needs.prepare.outputs.status == 'version-required') && "
-        "needs.proven.result == 'success' && needs.proven.outputs.proven != 'true') || ",
+        " && " + due,
+        " && " + due + " && needs.proven.result == 'success' "
+        "&& needs.proven.outputs.proven != 'true'",
     )
     if rewritten.count("needs.proven.outputs.proven") != 1:
         raise ValueError("Release quality gate condition changed; review the proof")

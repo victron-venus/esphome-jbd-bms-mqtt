@@ -1731,7 +1731,7 @@ class LifecycleTests(unittest.TestCase):  # pylint: disable=too-many-public-meth
             {
                 "schema": 1,
                 "channel": "beta",
-                "workflows": ["beta-checks.yml"],
+                "workflows": ["ci.yml", "beta-checks.yml"],
             },
         )
         self.assertEqual(manifest["version_plan"], plan)
