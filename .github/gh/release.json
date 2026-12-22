@@ -1,0 +1,32 @@
+{
+  "version": "2.108.0",
+  "source_commit": "2f28d66fec4786d7e0fe6e549407932b73435b81",
+  "go_version": "go1.27.5",
+  "reviewed_on": "2026-12-16",
+  "artifacts": {
+    "linux_amd64": {
+      "asset": "gh_2.108.0_linux_amd64.tar.gz",
+      "member": "gh_2.108.0_linux_amd64/bin/gh",
+      "archive_sha256": "09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e",
+      "binary_sha256": "2b97bfda7384af0f6015b4dbe90e5179e85d875e0f074d83b29a38c62ac11bba"
+    },
+    "linux_arm64": {
+      "asset": "gh_2.108.0_linux_arm64.tar.gz",
+      "member": "gh_2.108.0_linux_arm64/bin/gh",
+      "archive_sha256": "46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02",
+      "binary_sha256": "d7f9fa5505fb353d7d9f885a63d5a5e18aa537a85311139a3d4f4e60c1437c36"
+    },
+    "macOS_amd64": {
+      "asset": "gh_2.108.0_macOS_amd64.zip",
+      "member": "gh_2.108.0_macOS_amd64/bin/gh",
+      "archive_sha256": "6cbee34b495083414c5d24539741b1cd0628ac96f8ee1007ca205f1a4a3f50c4",
+      "binary_sha256": "d5c3af438b5d64bb440b6c170f27b5d7c9e8bdec9d0528fa6124e35de6c42d19"
+    },
+    "macOS_arm64": {
+      "asset": "gh_2.108.0_macOS_arm64.zip",
+      "member": "gh_2.108.0_macOS_arm64/bin/gh",
+      "archive_sha256": "1d64e18a3b08c9c22109179b4c7e71efee59851afdcf36a67f0dbedbb77dc509",
+      "binary_sha256": "c4e10bba44aa5b8cc93233174b03479b85c9bb312c415d9757bac1dfbc51ad70"
+    }
+  }
+}

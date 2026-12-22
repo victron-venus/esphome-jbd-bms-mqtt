@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "repository": "example/legacy-cli",
+  "mode": "release",
+  "version_file": "src-tauri/Cargo.toml",
+  "version_state": {
+    "file": "VERSION"
+  },
+  "versioning": {
+    "schema": 1,
+    "promotion": "promote-bytes",
+    "files": [
+      {
+        "path": "package.json",
+        "format": "json",
+        "field": "version",
+        "value": "package"
+      },
+      {
+        "path": "src-tauri/Cargo.toml",
+        "format": "toml",
+        "field": "package.version",
+        "value": "package"
+      }
+    ]
+  }
+}
