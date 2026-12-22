@@ -1,24 +1,22 @@
 {
-  "provenance": {
-    "toolkit_revision": "d6d5841373dd68d73c99c93dd5d8155fa95b2618"
-  },
   "repository": "victron-venus/esphome-jbd-bms-mqtt",
-  "mode": "validation-only",
+  "mode": "release",
   "default_branch": "main",
   "validation_workflows": [
     "validate.yml",
     "ci.yml",
     "codeql.yml",
     "trivy-fs.yml",
-    "dependency-review.yml"
+    "dependency-review.yml",
+    "toolkit-drift.yml"
   ],
   "local_checks": [
     "bash scripts/ci.sh"
   ],
   "notes": [
-    "Validation-only policy: no synthetic beta/RC artifacts or tag-triggered stable releases.",
-    "ESPHome compile matrix remains required; no flashing or hardware BLE/MQTT checks. External JBD components are commit-pinned.",
-    "Dependency review remains a PR-only comparison; callable full-source validation workflows run for nightly and candidate checks."
+    "Source archive only: the three ESPHome series configurations, the packages and components they include, the native telemetry parser, the tests and the build/release instructions; no firmware binaries, compiled artefacts or operator secrets.",
+    "ESPHome compile matrix remains required; acceptance runs the native parser and replay suites on the extracted archive. No flashing or hardware BLE/MQTT checks are performed.",
+    "The component pin changes upstream BLE frame handling; confirm readings and recovery on the intended hardware before operational acceptance."
   ],
   "esphome_configs": [
     "jbd-all-batteries.yaml",
@@ -32,11 +30,48 @@
     "documentation_paths": [
       "GOVERNANCE.md"
     ],
-    "required_paths": [],
+    "required_paths": [
+      "CHANGELOG.md"
+    ],
     "always_validate_workflows": [
       "codeql.yml",
       "trivy-fs.yml"
     ]
   },
-  "nightly_cron": "29 3 * * *"
+  "nightly_cron": "29 3 * * *",
+  "schema": 1,
+  "version_file": "SOURCE_VERSION",
+  "release_notes": "CHANGELOG.md",
+  "versioning": {
+    "schema": 1,
+    "promotion": "promote-bytes",
+    "files": [
+      {
+        "path": "SOURCE_VERSION",
+        "format": "text",
+        "value": "package"
+      }
+    ],
+    "artifacts": [
+      {
+        "path": "esphome-jbd-bms-mqtt-*.tar.gz",
+        "format": "tar-text",
+        "member": "esphome-jbd-bms-mqtt/SOURCE_VERSION",
+        "value": "package"
+      }
+    ],
+    "toolkit_revision": "d6d5841373dd68d73c99c93dd5d8155fa95b2618",
+    "required_build_receipts": [
+      "release-inputs-package.json"
+    ]
+  },
+  "fuzzing": {
+    "toolkit_ref": "d6d5841373dd68d73c99c93dd5d8155fa95b2618"
+  },
+  "release_concurrency": {
+    "queue": "single"
+  },
+  "version_state": {
+    "file": "SOURCE_VERSION"
+  }
 }

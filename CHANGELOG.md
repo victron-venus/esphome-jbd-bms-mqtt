@@ -19,13 +19,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.5.0] - 2026-12-21
 
 ### Changed
 - Report `soc_total` and estimated pack SOC as the 95th percentile of fresh member SOCs instead of a trimmed mean, preventing one low member from dominating the displayed series charge.
 - Advance the CI-only Linux compiler to the upstream ESPHome 2026.11.0b1 prerelease; keep all three firmware configurations and the generated maximum-cell compile required.
 - Regenerate complete compiler hashes with Linux-scoped `.github/pyproject.toml` metadata, preserving Linux x86_64 and aarch64 dependency branches.
 - Use the available Clang compiler for fuzz builds and verify its manifest declaration during deterministic seed replay. Sanitizer checks and mutation budgets are unchanged.
+
+### Upgrade
+
+Copy the three series configurations, `packages/` and `components/` from the
+released archive over the previous copy, keep the existing private device
+configuration and the previous firmware image for rollback, and build with the
+locked compiler the layout documents. The ESPHome compiler base moved to the
+2026.11.0b1 prerelease and the upstream JBD component pin moved with it, so a
+build from these sources is a different binary: confirm readings, member SOC and
+recovery on the intended hardware before the profile is adopted, and keep in
+mind that CI does not authorize flashing.
 
 ### Security
 - Select upstream-compatible Pillow 13.0.0 and filelock 4.2.6 in the compiler lock, addressing issue #108 without dependency overrides. This does not update or flash installed devices.
@@ -56,5 +67,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - SoC and capacity reporting
 - Charge/discharge status
 
+[1.5.0]: https://github.com/victron-venus/esphome-jbd-bms-mqtt/releases/tag/v1.5.0
 [1.0.1]: https://github.com/victron-venus/esphome-jbd-bms-mqtt/releases/tag/v1.0.1
 [1.0.0]: https://github.com/victron-venus/esphome-jbd-bms-mqtt/releases/tag/v1.0.0
