@@ -102,7 +102,7 @@ policy = {'repository': 'example/project', 'mode': 'release', 'versioning': {},
           'single_entry_ci': True, 'validation_workflows': ['ci.yml'],
           'channel_validation_workflows': {'beta': ['beta.yml']}}
 control.require_release_policy(policy, 'example/project', qualified=False)
-assert control.validation_profile(policy, 'beta')['workflows'] == ['beta.yml']
+assert control.validation_profile(policy, 'beta')['workflows'] == ['ci.yml', 'beta.yml']
 if Path('scripts/release_fuzz.py').is_file():
     from scripts import release_fuzz
     policy['fuzzing'] = {'toolkit_ref': 'a' * 40}

@@ -66,11 +66,10 @@ def profile(policy: dict[str, Any], channel: str) -> dict[str, Any] | None:
         return None
     if channel not in CHANNELS:
         raise ValueError("Unknown release validation channel")
-    return {
-        "schema": 1,
-        "channel": channel,
-        "workflows": beta if channel == "beta" else policy["validation_workflows"],
-    }
+    selected = list(policy["validation_workflows"])
+    if channel == "beta":
+        selected += list(beta)
+    return {"schema": 1, "channel": channel, "workflows": selected}
 
 
 def expected_results(policy: dict[str, Any], channel: str) -> dict[str, str]:
@@ -83,14 +82,14 @@ def expected_results(policy: dict[str, Any], channel: str) -> dict[str, str]:
     results = dict.fromkeys(
         ("scope", "workflow-contracts", "release-contracts"), "success"
     )
+    # A channel profile adds its own validators; the tree's default checks are
+    # owed on every channel, so a release cannot prove less than the mainline.
     for index, _ in enumerate(policy["validation_workflows"]):
-        results[f"check-{index}"] = "skipped" if channel == "beta" else "success"
+        results[f"check-{index}"] = "success"
     for index, _ in enumerate(beta):
         results[f"beta-check-{index}"] = "success" if channel == "beta" else "skipped"
     for report in policy.get("coverage", {}).get("reports", []):
-        results["coverage-" + report["name"]] = (
-            "skipped" if channel == "beta" else "success"
-        )
+        results["coverage-" + report["name"]] = "success"
     return results
 
 
