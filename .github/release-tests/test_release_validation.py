@@ -41,17 +41,18 @@ class ReleaseValidationTests(unittest.TestCase):
         rows["scope"]["outputs"] = {"run": "true"}
         return rows
 
-    def test_beta_is_reduced_and_every_other_release_channel_is_full(self):
+    def test_beta_adds_its_checks_to_the_default_set(self):
+        """A release proves at least what the mainline proves, on every channel."""
         for channel in ("beta", "rc", "nightly", "stable"):
             rows = self.results(channel)
             validation.check_results(policy(), channel, rows)
-            self.assertEqual(
-                rows["check-0"]["result"], "skipped" if channel == "beta" else "success"
-            )
-            self.assertEqual(
-                rows["beta-check-0"]["result"],
-                "success" if channel == "beta" else "skipped",
-            )
+            self.assertEqual(rows["check-0"]["result"], "success")
+            self.assertEqual(rows["beta-check-0"]["result"],
+                             "success" if channel == "beta" else "skipped")
+        reduced = self.results("beta")
+        reduced["check-0"]["result"] = "skipped"
+        with self.assertRaises(ValueError):
+            validation.check_results(policy(), "beta", reduced)
 
     def test_every_bad_result_and_missing_or_extra_job_is_rejected(self):
         config = policy()

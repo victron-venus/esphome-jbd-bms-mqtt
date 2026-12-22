@@ -14,6 +14,12 @@ import yaml
 
 from scripts import release_proven_head as proven
 
+DUE = (
+    "(needs.prepare.outputs.build == 'true' || "
+    "needs.prepare.outputs.status == 'version-required' || "
+    "github.event_name == 'push')"
+)
+
 NOW = datetime(2026, 12, 15, 18, 0, tzinfo=timezone.utc)
 TREE = "a" * 40
 OTHER = "b" * 40
@@ -221,7 +227,8 @@ class RenderTests(unittest.TestCase):
                     "if": (
                         "${{ !cancelled() && ((needs.prepare.result == 'success' && "
                         "(needs.prepare.outputs.build == 'true' || "
-                        "needs.prepare.outputs.status == 'version-required')) || "
+                        "needs.prepare.outputs.status == 'version-required' || "
+                        "github.event_name == 'push')) || "
                         "(needs.prepare.result == 'failure' && github.ref == 'refs/heads/main')) }}"
                     ),
                 },
@@ -236,6 +243,7 @@ class RenderTests(unittest.TestCase):
             upload="actions/upload-artifact@v7",
             checkout="actions/checkout@v7",
             token="${{ github.token }}",  # nosec B106 - a GitHub expression, not a credential
+            due=DUE,
         )
 
     def test_the_proof_sits_between_preparation_and_the_gate(self):
@@ -283,6 +291,7 @@ class RenderTests(unittest.TestCase):
                 upload="u",
                 checkout="c",
                 token="${{ github.token }}",  # nosec B106 - a GitHub expression, not a credential
+                due=DUE,
             )
 
 

@@ -500,16 +500,14 @@ def validate_coverage_callers(policy, workflows, gate):
 
 
 def validate_release_baseline(jobs, baseline):
-    """Retain each default check and its original condition outside beta releases."""
+    """Retain every default check with its own condition, on every channel.
+
+    A release profile adds validators; it never stands a default check down.
+    """
     for job_name, original in baseline.items():
         if job_name in {"scope", "gate"}:
             continue
-        actual = jobs[job_name]
-        wanted = dict(original)
-        if job_name.startswith(("check-", "coverage-")):
-            condition = original.get("if", "${{ success() }}")[3:-3].strip()
-            wanted["if"] = "${{ inputs.channel != 'beta' && (" + condition + ") }}"
-        if actual != wanted:
+        if jobs[job_name] != original:
             raise ValueError(
                 "Release validation must retain the complete default checks"
             )
