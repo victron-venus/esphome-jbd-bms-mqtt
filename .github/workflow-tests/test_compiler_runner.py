@@ -42,17 +42,27 @@ class CompilerRunnerTests(unittest.TestCase):
         self.assertIn("python scripts/check-generated-series.py --compile", suite)
 
     def test_the_quality_gate_reaches_the_compiler_job_through_trusted_events(self):
-        gate = definition(".github/workflows/quality-gate.yml")
-        self.assertEqual(
-            sorted(gate["on"]),
-            ["merge_group", "pull_request", "push", "schedule", "workflow_call", "workflow_dispatch"],
+        # Main pushes and the nightly schedule belong to the release pipeline,
+        # which runs the required checks before it publishes a candidate and
+        # reaches this repository's compiler job only by calling the same gate.
+        pipeline = definition(".github/workflows/release-pipeline.yml")
+        self.assertEqual(sorted(pipeline["on"]), ["push", "schedule", "workflow_dispatch"])
+        self.assertIn(
+            "./.github/workflows/quality-gate.yml",
+            [job.get("uses") for job in pipeline["jobs"].values() if isinstance(job, dict)],
         )
-        caller = gate["jobs"]["check-1"]
-        self.assertEqual(caller["uses"], "./.github/workflows/ci.yml")
+        gate = definition(".github/workflows/quality-gate.yml")
+        self.assertEqual(sorted(gate["on"]), ["merge_group", "pull_request", "workflow_call"])
+        callers = [
+            job
+            for job in gate["jobs"].values()
+            if isinstance(job, dict) and job.get("uses") == "./.github/workflows/ci.yml"
+        ]
+        self.assertEqual(len(callers), 1)
+        caller = callers[0]
         self.assertEqual(caller["needs"], ["scope", "workflow-contracts"])
         self.assertEqual(caller["if"], "${{ needs.scope.outputs.run == 'true' }}")
         self.assertEqual(caller["permissions"], {"contents": "read", "actions": "write"})
-
 
 if __name__ == "__main__":
     unittest.main()

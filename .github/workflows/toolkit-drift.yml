@@ -1,0 +1,88 @@
+# Canonical consumer vendor drift check.
+#
+# It reads the toolkit revision this repository records - `versioning` or
+# `provenance` in `.release-policy.json`, else the vendored lock's own
+# `source_sha` when the repository vendors the toolkit without a policy - checks
+# out exactly that commit and runs the pinned renderer's `--vendored-check
+# --check`; a repository that vendors the toolkit's workflows then runs their own
+# renderer's `--check` too, which is what catches a pinned-source digest table the
+# pin left behind. A hosted consumer declares it in `validation_workflows` and the
+# render writes it as `workflow_call` only, called by the same render's quality
+# gate. A `self-hosted` consumer gets the same job with its own triggers, because
+# that mode renders no gate to call it. Its runner is the fleet's control lane
+# with hosted compute as the default, in both variants: a check that mostly waits
+# must start on a lane that serves no work job, and a bare hosted label leaves it
+# unrunnable the moment the account's hosted allowance is spent. Adoption steps
+# are in ../CONSUMER_GUIDE.md.
+name: Toolkit vendor drift
+on:
+  workflow_call: {}
+permissions:
+  contents: read
+jobs:
+  release-distribution:
+    name: Vendored release files match the recorded toolkit
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_CONTROL_LABELS || '["ubuntu-24.04"]') }}
+    timeout-minutes: 10
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read the recorded toolkit revision
+        id: revision
+        run: |
+          python3 - <<'REVISION'
+          import json
+          import os
+          from pathlib import Path
+
+          policy = Path(".release-policy.json")
+          lock = Path(".github/ci-toolkit-workflows.lock.json")
+          revision = None
+          if policy.is_file():
+              record = json.loads(policy.read_text(encoding="utf-8"))
+              recorded = record.get("versioning") or record.get("provenance") or {}
+              revision = recorded.get("toolkit_revision")
+          if revision is None:
+              if not lock.is_file():
+                  raise SystemExit(
+                      "This repository records no toolkit revision in .release-policy.json "
+                      "and vendors no .github/ci-toolkit-workflows.lock.json to read one from."
+                  )
+              revisions = {
+                  entry["source_sha"]
+                  for entry in json.loads(lock.read_text(encoding="utf-8"))["files"].values()
+              }
+              if len(revisions) != 1:
+                  raise SystemExit(
+                      "The vendored lock names more than one toolkit revision, so no single "
+                      "checkout is this tree: " + ", ".join(sorted(revisions))
+                  )
+              revision = revisions.pop()
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write("revision=" + revision + "\n")
+          REVISION
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: victron-venus/venus-os-ci-toolkit
+          ref: ${{ steps.revision.outputs.revision }}
+          path: .toolkit
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install the renderer's locked YAML dependencies
+        run: "python3 -m pip install --require-hashes --only-binary=:all: -r .toolkit/.github/requirements-generator.txt -r .toolkit/.github/requirements-workflow-contracts.txt"
+      - name: Compare the vendored files with the recorded toolkit revision
+        run: python3 .toolkit/scripts/install_release.py "$GITHUB_WORKSPACE" --vendored-check --check
+      - name: Compare the vendored bundles with the recorded toolkit revision
+        run: |
+          if [ ! -f .github/ci-toolkit-workflows.lock.json ]; then
+            echo "No ci-toolkit-workflows.lock.json: this repository pins the toolkit remotely, so it vendors no bundle to compare."
+            exit 0
+          fi
+          python3 .toolkit/scripts/vendor_workflows.py "$GITHUB_WORKSPACE" --toolkit-repository .toolkit --check

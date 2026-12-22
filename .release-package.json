@@ -1,0 +1,19 @@
+{
+  "name": "esphome-jbd-bms-mqtt",
+  "include": [
+    "SOURCE_VERSION",
+    "components",
+    "packages",
+    "docs",
+    "images",
+    "jbd-all-batteries.yaml",
+    "jbd-all-batteries1.yaml",
+    "jbd-all-batteries2.yaml",
+    "secrets.example.yaml",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md",
+    "SECURITY.md",
+    ".release-policy.json"
+  ]
+}
