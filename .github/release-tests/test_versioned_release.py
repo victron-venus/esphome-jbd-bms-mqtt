@@ -2824,6 +2824,24 @@ class LifecycleTests(unittest.TestCase):  # pylint: disable=too-many-public-meth
         self.assertEqual(self.gh.repo, REPO)
 
 
+class UnevaluatedProvenanceTests(unittest.TestCase):
+    """A release that publishes past a leg no runner was placed on says which."""
+
+    def test_the_published_record_names_the_legs_it_did_not_check(self):
+        with patch.dict(os.environ, {"UNELEVALUATED_LEGS":
+                                     "unevaluated: 1 (owner/repo#check-0)"}):
+            text = lifecycle.candidate_provenance(
+                "owner/repo", "beta", SHA, 7, None)
+        self.assertIn("unevaluated: 1 (owner/repo#check-0)", text)
+        self.assertIn("no runner was assigned and no step started", text)
+
+    def test_a_release_that_checked_everything_states_nothing_extra(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("UNELEVALUATED_LEGS", None)
+            text = lifecycle.candidate_provenance("owner/repo", "beta", SHA, 7, None)
+        self.assertNotIn("unevaluated", text)
+
+
 class PreparationTests(unittest.TestCase):
     def test_version_order_and_explicit_breaking_intent(self):
         self.assertEqual(

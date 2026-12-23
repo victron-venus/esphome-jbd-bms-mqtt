@@ -12,6 +12,10 @@ concurrency:
         type: boolean
         default: false
         description: Require real validation for a release or explicit qualification
+    outputs:
+      unevaluated:
+        description: The validation legs no runner was placed on
+        value: ${{ jobs.gate.outputs.unevaluated }}
 permissions:
   contents: read
   actions: write  # NOSONAR - a called workflow must declare every scope its callers may grant; each validator job narrows actions to its own need.
@@ -200,17 +204,22 @@ jobs:
     if: ${{ always() }}
     runs-on: ${{ fromJSON((github.event.repository.private != true || (vars.CI_HOSTED_RUNNERS_ENABLED != 'false' && vars.CI_RUNNER_HOSTED_BUDGET != 'exhausted' && vars.CI_HOSTED_BUDGET != 'exhausted')) && '["ubuntu-24.04"]' || (((contains(fromJSON('["pull_request","pull_request_target","pull_request_review"]'), github.event_name) && github.event.pull_request.head.repo.full_name == github.repository) || (contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))) && github.event.repository.private == true && vars.CI_RUNNER_CONTROL_LABELS != '' && vars.CI_RUNNER_CONTROL_LABELS) || vars.CI_METADATA_LABELS != '' && vars.CI_METADATA_LABELS || (((contains(fromJSON('["pull_request","pull_request_target","pull_request_review"]'), github.event_name) && github.event.pull_request.head.repo.full_name == github.repository) || (contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))) && (github.event.repository.private == true && (vars.CI_RUNNER_PIN_METADATA != '' && vars.CI_RUNNER_PIN_METADATA))) || (((contains(fromJSON('["pull_request","pull_request_target","pull_request_review"]'), github.event_name) && github.event.pull_request.head.repo.full_name == github.repository) || (contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))) && (vars.CI_RUNNER_METADATA_LABELS != '' && vars.CI_RUNNER_METADATA_LABELS)) || ((github.event.repository.private != true || (vars.CI_HOSTED_RUNNERS_ENABLED != 'false' && vars.CI_RUNNER_HOSTED_BUDGET != 'exhausted' && vars.CI_HOSTED_BUDGET != 'exhausted')) && (vars.CI_RUNNER_HOSTED_LABELS != '' && vars.CI_RUNNER_HOSTED_LABELS)) || (github.event.repository.private == true && !(((contains(fromJSON('["pull_request","pull_request_target","pull_request_review"]'), github.event_name) && github.event.pull_request.head.repo.full_name == github.repository) || (contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)))) && '["untrusted-event-refused"]') || ((github.event.repository.private != true || (vars.CI_HOSTED_RUNNERS_ENABLED != 'false' && vars.CI_RUNNER_HOSTED_BUDGET != 'exhausted' && vars.CI_HOSTED_BUDGET != 'exhausted')) && '["ubuntu-24.04"]') || '["hosted-budget-exhausted"]') }}
     timeout-minutes: 5
+    outputs:
+      unevaluated: ${{ steps.profile.outputs.unevaluated }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
       - name: Require every validation workflow
+        id: profile
         env:
           RESULTS: ${{ toJSON(needs) }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           python3 - <<'PY'
-          import json, os
+          import json, os, urllib.error, urllib.request
+
           results = json.loads(os.environ['RESULTS'])
           expected = ['agent-config', 'attribution', 'check-0', 'check-1', 'check-2', 'check-3', 'check-4', 'check-5', 'release-contracts', 'scope', 'workflow-contracts']
           always = ['agent-config', 'attribution', 'check-2', 'check-3', 'scope', 'workflow-contracts']
@@ -221,24 +230,152 @@ jobs:
           outputs = scope.get('outputs', {})
           run = outputs.get('run')
           if scope['result'] != 'success' or run not in {'true', 'false'}:
+              # A starved scope is refused here and never counted as unevaluated: without its
+              # answer no validator's expected result is known, so a pass would publish
+              # "everything passed" for a run in which nothing was judged.
+              print('Change scope result: ' + str(scope['result']))
               raise SystemExit('Change scope did not succeed')
           if run == 'false' and outputs.get('reason') != 'documentation-only':
               raise SystemExit('Unproven documentation-only scope')
-          failed, not_started = {}, {}
+
+
+          def read_jobs():
+              """Every job this attempt recorded: the only record of whether one ever ran.
+
+              A validator no runner was placed on settles `cancelled` with `runner_name: ""`
+              and an empty step list, which is the absence of a verdict on the tree rather
+              than a verdict against it. The `needs` context carries the result alone, so the
+              run's own jobs are what tells the two apart; a read that fails returns None and
+              the reason, never an empty list, because a list nobody read is not evidence.
+              """
+              base = (os.environ.get('GITHUB_API_URL') or 'https://api.github.com').rstrip('/')
+              attempt = os.environ.get('GITHUB_RUN_ATTEMPT') or '1'
+              path = ('/repos/' + os.environ['GITHUB_REPOSITORY'] + '/actions/runs/' +
+                      os.environ['GITHUB_RUN_ID'] + '/attempts/' + attempt + '/jobs?per_page=100')
+              request = urllib.request.Request(base + path, headers={
+                  'Authorization': 'Bearer ' + (os.environ.get('GH_TOKEN') or ''),
+                  'Accept': 'application/vnd.github+json',
+                  'X-GitHub-Api-Version': '2022-11-28',
+                  'User-Agent': 'venus-os-ci-toolkit-quality-gate'})
+              try:
+                  with urllib.request.urlopen(request, timeout=30) as response:
+                      return json.load(response).get('jobs') or [], ''
+              except (urllib.error.HTTPError, OSError, ValueError) as error:
+                  return None, str(error)
+
+
+          read = {}
+
+
+          def legs(name):
+              """This run's jobs under one `needs` key, matched by the job's name segments.
+
+              A called workflow's job is named after the caller's key, so `check-2` is a
+              segment of `check-2 / Secret recovery (macos-26, 3.12)` and of the deeper
+              `checks / check-2 / ...` a caller one level up records. Matching the segment
+              rather than the string keeps `check-2` from matching `check-20`.
+              """
+              if 'answer' not in read:
+                  read['answer'] = read_jobs()
+              jobs, why = read['answer']
+              if jobs is None:
+                  return None, 'this run\'s jobs could not be read: ' + why
+              return [job for job in jobs
+                      if name in [part.strip() for part in str(job.get('name') or '').split(' / ')]], ''
+
+
+          def title(job, name):
+              """The job's own name below its caller, so a matrix worker is named as it is."""
+              segments = [part.strip() for part in str(job.get('name') or '').split(' / ')]
+              return (segments[-1] if segments[-1] else name) if segments else name
+
+
+          def unevaluated(name):
+              """The jobs behind this validator that never got a runner, or why none was read.
+
+              Each job is judged on its own, because a validator is a container of them: one
+              that took a step ran, and a job that ran and did not succeed fails the
+              validator; one with no runner and no step evaluated nothing and is named. A
+              validator where all forty jobs starved and one where two of forty did are the
+              same absence told with a different count, and neither is a verdict on the tree.
+              """
+              matched, why = legs(name)
+              if matched is None:
+                  return None, why
+              if not matched:
+                  return None, ('no job of this run is named ' + name +
+                                ', so what it evaluated cannot be told')
+              starved = []
+              for job in matched:
+                  if str(job.get('status') or '') != 'completed':
+                      return None, ('it has not settled: the job is ' + str(job.get('status') or
+                                                                           'unknown'))
+                  runner = str(job.get('runner_name') or '').strip()
+                  steps = job.get('steps') or []
+                  if not steps:
+                      if runner:
+                          return None, ('runner ' + runner + ' was assigned and no step is recorded, so '
+                                        'whether anything was evaluated cannot be told')
+                      starved.append(title(job, name))
+                      continue
+                  if str(job.get('conclusion') or '') not in ('success', 'skipped'):
+                      return None, ('it settled ' + str(job.get('conclusion') or 'unknown') +
+                                    ' after ' + str(len(steps)) + ' step(s) on ' +
+                                    (runner or 'no runner') + ' as ' + title(job, name))
+              if not starved:
+                  return None, ('every job behind it settled without a failure, so what it did '
+                                'not evaluate cannot be told')
+              return starved, ''
+
+
+          failed, not_started, never_ran = {}, {}, {}
           for name, waited_on in prerequisites.items():
               result = results[name]['result']
               wanted = 'success' if run == 'true' or name in always else 'skipped'
               if result == wanted:
+                  continue
+              if result in ('cancelled', 'abandoned', 'timed_out') and wanted == 'success':
+                  starved, evidence = unevaluated(name)
+                  if starved:
+                      never_ran[name] = starved
+                      continue
+                  failed[name] = {'actual': result, 'expected': wanted, 'evidence': evidence}
                   continue
               blockers = [job for job in waited_on if results[job]['result'] != 'success']
               if result == 'skipped' and blockers:
                   not_started[name] = blockers[0]
               else:
                   failed[name] = {'actual': result, 'expected': wanted}
+          declared = 'unevaluated: ' + str(sum(len(labels) for labels in never_ran.values())) + (
+              ' (' + ', '.join(os.environ['GITHUB_REPOSITORY'] + '#' + name + ':' + label
+                               for name in sorted(never_ran) for label in never_ran[name]) + ')'
+              if never_ran else '')
+          summary = os.environ.get('GITHUB_STEP_SUMMARY')
+          if summary:
+              try:
+                  with open(summary, 'a', encoding='utf-8') as handle:
+                      handle.write('\n' + declared + '\n')
+              except OSError:
+                  pass
+          output = os.environ.get('GITHUB_OUTPUT')
+          if output:
+              try:
+                  with open(output, 'a', encoding='utf-8') as handle:
+                      handle.write('unevaluated=' + declared + '\n')
+              except OSError:
+                  pass
+          for name in sorted(never_ran):
+              print('unevaluated leg: ' + name + ' settled ' + str(results[name]['result']) +
+                    ' with no runner assigned and no step run on ' + ', '.join(never_ran[name]))
+          print(declared)
           if failed:
               message = f'Validation did not pass: {failed}'
               if not_started:
                   message += (f'; never started behind a prerequisite that did not succeed: {not_started}')
               raise SystemExit(message)
-          print('Documentation-only: required checks passed; build checks skipped.' if run == 'false' else 'All validation workflows passed.')
+          if never_ran:
+              print('A leg no runner was placed on evaluated nothing; it is recorded as '
+                    'unevaluated above, not as passed.')
+          print('Documentation-only: required checks passed; build checks skipped.' if run == 'false'
+                else 'All validation workflows passed.')
           PY

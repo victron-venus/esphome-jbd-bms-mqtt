@@ -572,6 +572,10 @@ def validate_release_gate(gate, workflow=None):
         != {
             "RESULTS": "${{ toJSON(needs) }}",
             "RELEASE_CHANNEL": "${{ inputs.channel }}",
+            # The run's own jobs are the only record of whether a validator was ever
+            # placed on a runner, and the step reads them with the run's token.
+            # A workflow expression, not a credential: the token the run already has.
+            "GH_TOKEN": "${{ github.token }}",  # nosec B105
         }
     ):
         raise ValueError("Release validation must use the fail-closed profile gate")
@@ -596,10 +600,20 @@ def validate_release_channels(policy, workflows):
         "workflow_call": {
             "inputs": {
                 "channel": {"type": "string", "required": "true"},
-            }
+            },
+            # One output: the legs no runner was placed on, so the release that
+            # publishes can name them in its own record.
+            "outputs": {
+                "unevaluated": {
+                    "description": "The validation legs no runner was placed on",
+                    "value": "${{ jobs.gate.outputs.unevaluated }}",
+                }
+            },
         }
     }:
-        raise ValueError("Release validation requires only its explicit channel input")
+        raise ValueError(
+            "Release validation takes only its explicit channel input and states "
+            "only the legs it did not evaluate")
     jobs = wrapper.get("jobs", {})
     expected = set(expected_results(policy, "beta"))
     if (

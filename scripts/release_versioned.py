@@ -263,13 +263,16 @@ def _require_rc_source_run(gh: rc.GitHub, manifest: dict[str, object], ref: dict
     rc.require(
         source_run.get("id") == manifest["run_id"], "RC source run identity mismatch"
     )
-    rc.validate_run(
-        gh,
-        run=source_run,
-        info=info,
-        sha=cast(str, manifest["source_sha"]),
-        attempt=cast(int, manifest["run_attempt"]),
-        completed=True,
+    record_source_absences(
+        manifest["run_id"],
+        rc.validate_run(
+            gh,
+            run=source_run,
+            info=info,
+            sha=cast(str, manifest["source_sha"]),
+            attempt=cast(int, manifest["run_attempt"]),
+            completed=True,
+        ),
     )
     rc.require(
         source_run.get("event") == "workflow_dispatch",
@@ -362,8 +365,11 @@ def _recheck_rc_after_read(gh: rc.GitHub, manifest: dict[str, object], info: dic
     latest = cast(dict[str, object], gh.api(f"actions/runs/{manifest['run_id']}"))
     rc.require(latest.get("id") == manifest["run_id"], "RC source run identity changed")
     rc.validate_validation_run(gh, latest, cast(dict[str, object], source_policy["data"]), "rc")
-    rc.validate_run(gh, latest, info, cast(str, manifest["source_sha"]),
-                    cast(int, manifest["run_attempt"]), completed=True)
+    record_source_absences(
+        manifest["run_id"],
+        rc.validate_run(gh, latest, info, cast(str, manifest["source_sha"]),
+                        cast(int, manifest["run_attempt"]), completed=True),
+    )
     rc.require(
         rc.snapshot_identity(rc.release_snapshot(gh, tag))
         == rc.snapshot_identity(initial),
@@ -837,11 +843,75 @@ def candidate_provenance(
         if parent_tag
         else f"{channel} candidate with a version fixed before compilation."
     )
-    return (
+    text = (
         description + f"\n\nSource: `{source_sha}`\n\n"
         f"Validation: https://github.com/{repository}/actions/runs/{run_id}\n\n"
         f"See `{rc.MANIFEST}` for package hashes and version input evidence."
     )
+    unevaluated = recorded_unevaluated()
+    if unevaluated:
+        # A release that publishes with a leg no runner was placed on names it in the
+        # record it publishes, so nobody reads this artefact as fully checked.
+        text += ("\n\n" + unevaluated + "\n\nThose legs never ran - no runner was "
+                 "assigned and no step started - so this release states what it did not "
+                 "check rather than counting them as passed.")
+    source = recorded_source_absences()
+    if source:
+        # The chain this release promoted had jobs nobody was placed on, which GitHub
+        # reports as a failed run even though every gate in it succeeded.
+        text += ("\n\n" + source + "\n\nThose jobs never ran - no runner was "
+                 "assigned and no step started - so the promoted chain states which "
+                 "parts of it were not evaluated.")
+    return text
+
+
+def recorded_unevaluated() -> str:
+    """The validation legs no runner was placed on, as the gate exported them."""
+    return str(os.environ.get("UNELEVALUATED_LEGS") or "").strip()
+
+
+def recorded_source_absences() -> str:
+    """The source-run jobs nobody was placed on, as `prepare` exported them."""
+    return str(os.environ.get("SOURCE_UNEVALUATED_JOBS") or "").strip()
+
+
+def record_source_absences(run_id: object, absent: tuple[str, ...]) -> str:
+    """Name the source-run jobs nobody was placed on, where `prepare` and the body read it.
+
+    `prepare` states the count in its summary and exports it as
+    `source_unevaluated` (and `SOURCE_UNEVALUATED_JOBS`), and the publisher adds the
+    same line beside the gate's to the body of the release it promotes.
+    """
+    if not absent:
+        return ""
+    line = (f"source run {int(cast(int, run_id))} published with {len(absent)} "
+            "unevaluated job(s): " + ", ".join(absent))
+    for name in absent:
+        print("unevaluated source job: " + name +
+              " never got a runner and ran no step")
+    print(line)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        try:
+            with Path(summary).open("a", encoding="utf-8") as handle:
+                handle.write("\n" + line + "\n")
+        except OSError:
+            pass
+    output = os.environ.get("GITHUB_OUTPUT")
+    if output:
+        try:
+            with Path(output).open("a", encoding="utf-8") as handle:
+                handle.write("source_unevaluated=" + line + "\n")
+        except OSError:
+            pass
+    environment = os.environ.get("GITHUB_ENV")
+    if environment:
+        try:
+            with Path(environment).open("a", encoding="utf-8") as handle:
+                handle.write("SOURCE_UNEVALUATED_JOBS=" + line + "\n")
+        except OSError:
+            pass
+    return line
 
 
 def automatic_test_push(
