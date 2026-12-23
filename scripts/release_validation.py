@@ -80,7 +80,8 @@ def expected_results(policy: dict[str, Any], channel: str) -> dict[str, str]:
             "Release validation needs an explicit policy and known channel"
         )
     results = dict.fromkeys(
-        ("scope", "workflow-contracts", "release-contracts"), "success"
+        ("scope", "attribution", "agent-config", "workflow-contracts", "release-contracts"),
+        "success",
     )
     # A channel profile adds its own validators; the tree's default checks are
     # owed on every channel, so a release cannot prove less than the mainline.

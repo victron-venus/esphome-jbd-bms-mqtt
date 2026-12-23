@@ -13,3 +13,21 @@ secrets.yaml
 A*S.md
 
 AGENTS.md
+
+# BEGIN toolkit agent configuration (rendered)
+# An agent instruction file is local configuration, linked to the one file
+# outside every tree, and is never committed. The commit hook refuses a new one
+# and `scripts/check_agent_config.py` refuses a tracked one; this block is what
+# keeps one from being added by accident. Edit the toolkit template, not this.
+AGENTS.md
+CLAUDE.md
+AGENT.md
+GEMINI.md
+QWEN.md
+CODEX.md
+CONVENTIONS.md
+.cursorrules
+.windsurfrules
+.clinerules
+.github/copilot-instructions.md
+# END toolkit agent configuration
