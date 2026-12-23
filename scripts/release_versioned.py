@@ -837,11 +837,24 @@ def candidate_provenance(
         if parent_tag
         else f"{channel} candidate with a version fixed before compilation."
     )
-    return (
+    text = (
         description + f"\n\nSource: `{source_sha}`\n\n"
         f"Validation: https://github.com/{repository}/actions/runs/{run_id}\n\n"
         f"See `{rc.MANIFEST}` for package hashes and version input evidence."
     )
+    unevaluated = recorded_unevaluated()
+    if unevaluated:
+        # A release that publishes with a leg no runner was placed on names it in the
+        # record it publishes, so nobody reads this artefact as fully checked.
+        text += ("\n\n" + unevaluated + "\n\nThose legs never ran - no runner was "
+                 "assigned and no step started - so this release states what it did not "
+                 "check rather than counting them as passed.")
+    return text
+
+
+def recorded_unevaluated() -> str:
+    """The validation legs no runner was placed on, as the gate exported them."""
+    return str(os.environ.get("UNELEVALUATED_LEGS") or "").strip()
 
 
 def automatic_test_push(

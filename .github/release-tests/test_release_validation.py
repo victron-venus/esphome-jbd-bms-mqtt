@@ -205,6 +205,112 @@ class ReleaseValidationTests(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, expected, result.stderr)
 
+    def test_a_starved_validator_is_named_instead_of_refused(self):
+        """A beta publishes past a leg no runner was placed on, and says which.
+
+        `4alvit/room-inventory-ios`'s `check-0 / Core and iOS tests` settled
+        `completed/cancelled` with `runner_name: ""` and no step after 59 minutes in
+        the queue; that is the absence of a verdict, so the release names it rather
+        than failing for a runner that never arrived.
+        """
+        rows = self.results("beta")
+        rows["check-0"]["result"] = "cancelled"
+        jobs = [{"name": "check-0 / Core and iOS tests", "status": "completed",
+                 "conclusion": "cancelled", "runner_name": "", "steps": []}]
+        self.assertEqual(
+            validation.check_results(policy(), "beta", rows, jobs), ("check-0",))
+        rows["check-0"]["result"] = "abandoned"
+        self.assertEqual(
+            validation.check_results(policy(), "beta", rows, jobs), ("check-0",))
+
+    def test_every_other_unsettled_validator_still_refuses(self):
+        for actual in ("failure", "cancelled", "timed_out", "skipped"):
+            rows = self.results("beta")
+            rows["check-0"]["result"] = actual
+            with self.subTest(actual=actual):
+                with self.assertRaises(ValueError):
+                    validation.check_results(policy(), "beta", rows)
+
+    def test_a_cancelled_validator_that_ran_a_step_refuses_with_its_evidence(self):
+        rows = self.results("beta")
+        rows["check-0"]["result"] = "cancelled"
+        jobs = [{"name": "check-0 / Recovery journey", "status": "completed",
+                 "conclusion": "cancelled", "runner_name": "GitHub Actions 1000196433",
+                 "steps": [{"name": "step"}] * 8}]
+        with self.assertRaisesRegex(ValueError, "8 step\\(s\\) on GitHub Actions"):
+            validation.check_results(policy(), "beta", rows, jobs)
+
+    def test_a_runner_with_no_step_and_a_missing_job_both_refuse(self):
+        rows = self.results("beta")
+        rows["check-0"]["result"] = "cancelled"
+        with self.assertRaisesRegex(ValueError, "no step is recorded"):
+            validation.check_results(policy(), "beta", rows, [{
+                "name": "check-0 / Core and iOS tests", "status": "completed",
+                "conclusion": "cancelled", "runner_name": "GitHub Actions 1", "steps": []}])
+        with self.assertRaisesRegex(ValueError, "no job of this run carries this name"):
+            validation.check_results(policy(), "beta", rows, [])
+
+    def test_a_green_profile_names_nothing(self):
+        self.assertEqual(
+            validation.check_results(policy(), "beta", self.results("beta")), ())
+
+    def test_the_gate_publishes_the_count_where_the_release_reads_it(self):
+        with tempfile.TemporaryDirectory() as area:
+            paths = {name: os.path.join(area, name)
+                     for name in ("GITHUB_OUTPUT", "GITHUB_ENV", "GITHUB_STEP_SUMMARY")}
+            with patch.dict(os.environ, {**paths, "GITHUB_REPOSITORY": "owner/repo"}):
+                validation.publish(("check-0", "beta-check-0"))
+                validation.publish(())
+            for name in ("GITHUB_OUTPUT", "GITHUB_ENV"):
+                with open(paths[name], encoding="utf-8") as handle:
+                    written = handle.read()
+                self.assertIn("unevaluated: 2 (owner/repo#check-0, "
+                              "owner/repo#beta-check-0)", written)
+                self.assertIn("unevaluated: 0\n", written)
+            with open(paths["GITHUB_STEP_SUMMARY"], encoding="utf-8") as handle:
+                self.assertIn("unevaluated: 2 (owner/repo#check-0", handle.read())
+
+    def test_the_rendered_profile_carries_the_token_and_its_output(self):
+        import importlib.util
+
+        root = ROOT
+        spec = importlib.util.spec_from_file_location(
+            "install_release", root / "scripts" / "install_release.py")
+        generator = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(generator)
+        gate = generator.release_quality(policy())["jobs"]["gate"]
+        self.assertEqual(gate["steps"][1]["env"]["GH_TOKEN"], generator.GITHUB_TOKEN)
+        self.assertEqual(gate["steps"][1]["id"], "profile")
+        self.assertEqual(gate["outputs"]["unevaluated"],
+                         "${{ steps.profile.outputs.unevaluated }}")
+        pipeline = generator.release({**policy(), "repository": "owner/repo",
+                                      "versioning": {"kind": "single"},
+                                      "release_notes": "CHANGELOG.md"})
+        self.assertEqual(pipeline["jobs"]["gate"]["outputs"]["unevaluated"],
+                         "${{ steps.unevaluated.outputs.unevaluated }}")
+        self.assertEqual(pipeline["jobs"]["gate"]["steps"][-1]["env"]["LEGS"],
+                         "${{ needs.checks.outputs.unevaluated }}")
+        for job in ("candidate", "final"):
+            step = next(item for item in pipeline["jobs"][job]["steps"]
+                        if "UNELEVALUATED_LEGS" in (item.get("env") or {}))
+            self.assertEqual(step["env"]["UNELEVALUATED_LEGS"],
+                             "${{ needs.gate.outputs.unevaluated }}")
+        legacy = generator.release({**policy(), "repository": "owner/repo",
+                                    "channel_validation_workflows": {}, "versioning": None})
+        self.assertNotIn("outputs", legacy["jobs"]["gate"])
+
+    def test_the_runtime_ships_the_evidence_reader_the_gate_imports(self):
+        """A consumer runs `release_validation.py`, which imports its sibling module."""
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "install_release", ROOT / "scripts" / "install_release.py")
+        generator = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(generator)
+        shipped = generator.runtime_release_files(ROOT, policy())
+        self.assertIn("scripts/unevaluated_legs.py", shipped)
+        self.assertIn("scripts/release_validation.py", shipped)
+
     def test_legacy_policy_does_not_require_new_run_api_calls(self):
         with patch.object(rc.GitHub, "pages") as pages:
             rc.validate_validation_run(rc.GitHub("owner/repo"), {}, {}, "rc")

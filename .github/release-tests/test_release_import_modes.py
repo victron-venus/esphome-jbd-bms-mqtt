@@ -54,7 +54,13 @@ policy = {'single_entry_ci': True, 'versioning': {},
 workflows = {
     'beta.yml': {'on': {'workflow_call': {}}, 'jobs': {}},
     'release-quality-gate.yml': {
-        'on': {'workflow_call': {'inputs': {'channel': {'type': 'string', 'required': 'true'}}}},
+        'on': {'workflow_call': {
+            'inputs': {'channel': {'type': 'string', 'required': 'true'}},
+            'outputs': {'unevaluated': {
+                'description': 'The validation legs no runner was placed on',
+                'value': '${{ jobs.gate.outputs.unevaluated }}',
+            }},
+        }},
         'jobs': {},
     },
 }

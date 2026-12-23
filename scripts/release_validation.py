@@ -11,8 +11,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 from pathlib import Path
+import re
 from typing import Any
 
 WORKFLOW = "release-quality-gate.yml"
@@ -94,22 +94,60 @@ def expected_results(policy: dict[str, Any], channel: str) -> dict[str, str]:
     return results
 
 
+def evidence():
+    """The reader of this run's jobs, imported only where a gate reads them.
+
+    Every module that asks a policy question imports this one - the release engine,
+    the workflow contracts, the runner selection - and none of them judges a run, so
+    the reader arrives with the gate action rather than with the module.
+    """
+    if __package__:
+        from . import unevaluated_legs
+    else:
+        import unevaluated_legs
+    return unevaluated_legs
+
+
 def check_results(
-    policy: dict[str, Any], channel: str, results: dict[str, Any]
-) -> None:
-    """Missing, canceled, failed and unexpected skipped checks all fail closed."""
+    policy: dict[str, Any],
+    channel: str,
+    results: dict[str, Any],
+    jobs: list[dict[str, Any]] | None = None,
+) -> tuple[str, ...]:
+    """Missing, canceled, failed and unexpected skipped checks all fail closed.
+
+    One shape does not: a validator no runner was ever placed on settled `cancelled`
+    (or `timed_out`, or `abandoned` in the `needs` context) with `runner_name: ""` and
+    no step, so it evaluated nothing and refuses a release for a runner that never
+    arrived. `jobs` is this run's job list, and that shape is returned as the
+    unevaluated legs the release record has to name. Everything else still fails: a
+    validator that took a step before it settled, a `failure`, a skip nobody declared,
+    and an evidence that cannot be read - with `jobs` absent, a cancellation is
+    unreadable and refuses.
+    """
     expected = expected_results(policy, channel)
     if set(results) != set(expected):
         raise ValueError("Release validation job inventory differs")
     if results["scope"].get("outputs", {}).get("run") != "true":
         raise ValueError("Release validation scope must run real checks")
-    failed = {
-        name: result.get("result")
-        for name, result in results.items()
-        if result.get("result") != expected[name]
-    }
+    failed: dict[str, Any] = {}
+    unevaluated: list[str] = []
+    for name, result in results.items():
+        outcome = result.get("result")
+        if outcome == expected[name]:
+            continue
+        if str(outcome or "") in evidence().NEVER_EVALUATED and expected[name] == "success":
+            reader = evidence()
+            never, why = reader.verdict(reader.matched(jobs, name))
+            if never:
+                unevaluated.append(name)
+                continue
+            failed[name] = {"actual": outcome, "expected": expected[name], "evidence": why}
+            continue
+        failed[name] = outcome
     if failed:
         raise ValueError(f"Release validation did not pass: {failed}")
+    return tuple(unevaluated)
 
 
 def check_event(channel: str) -> None:
@@ -148,6 +186,36 @@ def check_run_jobs(jobs: list[dict[str, Any]], channel: str, sha: str) -> None:
             )
 
 
+def publish(unevaluated: tuple[str, ...]) -> None:
+    """Name and count the legs the release did not evaluate, where its record reads."""
+    line = evidence().declared_line(
+        os.environ.get("GITHUB_REPOSITORY") or "", unevaluated)
+    for name in unevaluated:
+        print("unevaluated leg: " + name + " settled with no runner assigned and no step run")
+    print(line)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        try:
+            with open(summary, "a", encoding="utf-8") as handle:  # noqa: PTH123
+                handle.write("\n" + line + "\n")
+        except OSError:
+            pass
+    output = os.environ.get("GITHUB_OUTPUT")
+    if output:
+        try:
+            with open(output, "a", encoding="utf-8") as handle:  # noqa: PTH123
+                handle.write("unevaluated=" + line + "\n")
+        except OSError:
+            pass
+    environment = os.environ.get("GITHUB_ENV")
+    if environment:
+        try:
+            with open(environment, "a", encoding="utf-8") as handle:  # noqa: PTH123
+                handle.write("UNELEVALUATED_LEGS=" + line + "\n")
+        except OSError:
+            pass
+
+
 def main() -> None:
     """Run the generated workflow's policy/event and aggregate checks."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -158,7 +226,10 @@ def main() -> None:
     profile(policy, args.channel)
     check_event(args.channel)
     if args.action == "gate":
-        check_results(policy, args.channel, json.loads(os.environ["RESULTS"]))
+        observed = check_results(
+            policy, args.channel, json.loads(os.environ["RESULTS"]),
+            evidence().for_this_run()[0])
+        publish(observed)
     print(f"Release validation profile: {args.channel}")
 
 

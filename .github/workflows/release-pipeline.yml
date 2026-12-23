@@ -218,6 +218,14 @@ jobs:
           if failed:
               raise SystemExit(f'Release blocked: {failed}')
           PY
+      - name: Record what validation did not evaluate
+        id: unevaluated
+        env:
+          LEGS: ${{ needs.checks.outputs.unevaluated }}
+        run: |
+          printf 'unevaluated=%s\n' "$LEGS" >> "$GITHUB_OUTPUT"
+    outputs:
+      unevaluated: ${{ steps.unevaluated.outputs.unevaluated }}
   candidate:
     needs:
       - prepare
@@ -271,6 +279,7 @@ jobs:
           RELEASE_EXECUTION_CHECK_RUN_ID: ${{ job.check_run_id }}
           CHANNEL: ${{ needs.prepare.outputs.channel }}
           VERSION: ${{ needs.prepare.outputs.version }}
+          UNELEVALUATED_LEGS: ${{ needs.gate.outputs.unevaluated }}
         run: python3 scripts/release_versioned.py publish --repo "$GITHUB_REPOSITORY" --assets .release-assets
       - name: Store immutable promotion evidence
         if: ${{ steps.publication.outputs.status != 'superseded' && steps.publication.outputs.status != 'reused' }}
@@ -374,6 +383,7 @@ jobs:
           RELEASE_EXECUTION_CHECK_RUN_ID: ${{ job.check_run_id }}
           CHANNEL: ${{ needs.prepare.outputs.channel }}
           VERSION: ${{ needs.prepare.outputs.version }}
+          UNELEVALUATED_LEGS: ${{ needs.gate.outputs.unevaluated }}
         run: python3 scripts/release_versioned.py publish --repo "$GITHUB_REPOSITORY" --assets .release-assets
       - name: Store immutable promotion evidence
         if: ${{ steps.publication.outputs.status != 'superseded' && steps.publication.outputs.status != 'reused' }}
@@ -388,9 +398,9 @@ jobs:
   fuzz:
     needs: prepare
     if: ${{ needs.prepare.outputs.build == 'true' && github.event.repository.private == false && github.event_name == 'workflow_dispatch' && github.event.inputs.channel == 'rc' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
-    uses: victron-venus/venus-os-ci-toolkit/.github/workflows/fuzz.yml@6c521c07826fb8e6ab5a9cb8045f793e79d17e1c # main
+    uses: victron-venus/venus-os-ci-toolkit/.github/workflows/fuzz.yml@d0c37d907329cc53302471c778a37fd451941919 # main
     with:
-      toolkit-ref: 6c521c07826fb8e6ab5a9cb8045f793e79d17e1c
+      toolkit-ref: d0c37d907329cc53302471c778a37fd451941919
       release-plan-artifact: ${{ needs.prepare.outputs.plan_artifact }}
     permissions:
       contents: read
