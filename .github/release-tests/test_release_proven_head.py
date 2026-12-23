@@ -214,7 +214,11 @@ class RenderTests(unittest.TestCase):
             "    expected['build'] = 'skipped'\n"
             "if set(results) != set(expected):\n"
             "    raise SystemExit('Release job inventory differs')\n"
-            "failed = {name: results.get(name, {}).get('result') for name in expected}\n"
+            "failed = {}\n"
+            "for name, result in expected.items():\n"
+            "    actual = results.get(name, {}).get('result')\n"
+            "    if actual != result:\n"
+            "        failed[name] = actual\n"
             "if failed:\n"
             "    raise SystemExit(f'Release blocked: {failed}')\n"
         )

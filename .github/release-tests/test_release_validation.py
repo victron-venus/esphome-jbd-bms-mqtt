@@ -21,6 +21,12 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import release_control as rc  # noqa: E402
 import release_validation as validation  # noqa: E402
 
+# The profile generator lives here and is not part of what a consumer is rendered.
+INSTALLER = ROOT / "scripts" / "install_release.py"
+GENERATOR_ONLY = unittest.skipUnless(
+    INSTALLER.exists(),
+    "the profile generator is toolkit-only; a rendered consumer ships its output, not itself")
+
 
 def policy():
     return {
@@ -204,6 +210,178 @@ class ReleaseValidationTests(unittest.TestCase):
                     check=False,
                 )
                 self.assertEqual(result.returncode, expected, result.stderr)
+
+    def test_a_starved_validator_is_named_instead_of_refused(self):
+        """A beta publishes past a leg no runner was placed on, and says which.
+
+        `4alvit/room-inventory-ios`'s `check-0 / Core and iOS tests` settled
+        `completed/cancelled` with `runner_name: ""` and no step after 59 minutes in
+        the queue; that is the absence of a verdict, so the release names it rather
+        than failing for a runner that never arrived.
+        """
+        rows = self.results("beta")
+        rows["check-0"]["result"] = "cancelled"
+        jobs = [{"name": "check-0 / Core and iOS tests", "status": "completed",
+                 "conclusion": "cancelled", "runner_name": "", "steps": []}]
+        self.assertEqual(
+            validation.check_results(policy(), "beta", rows, jobs),
+            ("check-0:Core and iOS tests",))
+        rows["check-0"]["result"] = "abandoned"
+        self.assertEqual(
+            validation.check_results(policy(), "beta", rows, jobs),
+            ("check-0:Core and iOS tests",))
+
+    def test_a_starved_validator_on_any_other_channel_is_refused(self):
+        """Only beta may publish past a leg no runner was placed on."""
+        jobs = [{"name": "check-0 / Core and iOS tests", "status": "completed",
+                 "conclusion": "cancelled", "runner_name": "", "steps": []}]
+        for channel in ("rc", "stable", "nightly"):
+            rows = self.results(channel)
+            rows["check-0"]["result"] = "cancelled"
+            with self.subTest(channel=channel), self.assertRaises(ValueError):
+                validation.check_results(policy(), channel, rows, jobs)
+
+    def test_a_starved_job_of_a_landed_validator_is_named_by_its_own_name(self):
+        """A validator is a container: one worker without a runner is not all of them.
+
+        `victron-venus/venus-os-ci-toolkit`'s `check-2` settled `abandoned` while
+        thirty-eight of its forty jobs were placed and passed, because two hosted
+        `macos-26` workers were never given a machine. Judging the validator as a
+        whole published that as a failed leg.
+        """
+        rows = self.results("beta")
+        rows["check-0"]["result"] = "abandoned"
+        jobs = [
+            {"name": "check-0 / Core and iOS tests", "status": "completed",
+             "conclusion": "success", "runner_name": "GitHub Actions 1",
+             "steps": [{"name": "run"}]},
+            {"name": "check-0 / Secret recovery (macos-26, 3.14)", "status": "completed",
+             "conclusion": "cancelled", "runner_name": "", "steps": []},
+        ]
+        self.assertEqual(
+            validation.check_results(policy(), "beta", rows, jobs),
+            ("check-0:Secret recovery (macos-26, 3.14)",))
+
+    def test_a_job_that_ran_and_failed_refuses_beside_a_starved_sibling(self):
+        """`room-inventory-ios`'s sibling took eight steps: that is a verdict, not an absence."""
+        rows = self.results("beta")
+        rows["check-0"]["result"] = "cancelled"
+        jobs = [
+            {"name": "check-0 / Core and iOS tests", "status": "completed",
+             "conclusion": "cancelled", "runner_name": "", "steps": []},
+            {"name": "check-0 / Recovery journey", "status": "completed",
+             "conclusion": "cancelled", "runner_name": "GitHub Actions 1000196433",
+             "steps": [{"name": "run"}] * 8},
+        ]
+        with self.assertRaisesRegex(ValueError, "after 8 step"):
+            validation.check_results(policy(), "beta", rows, jobs)
+
+    def test_every_other_unsettled_validator_still_refuses(self):
+        for actual in ("failure", "cancelled", "timed_out", "skipped"):
+            rows = self.results("beta")
+            rows["check-0"]["result"] = actual
+            with self.subTest(actual=actual):
+                with self.assertRaises(ValueError):
+                    validation.check_results(policy(), "beta", rows)
+
+    def test_a_cancelled_validator_that_ran_a_step_refuses_with_its_evidence(self):
+        rows = self.results("beta")
+        rows["check-0"]["result"] = "cancelled"
+        jobs = [{"name": "check-0 / Recovery journey", "status": "completed",
+                 "conclusion": "cancelled", "runner_name": "GitHub Actions 1000196433",
+                 "steps": [{"name": "step"}] * 8}]
+        with self.assertRaisesRegex(ValueError, "8 step\\(s\\) on GitHub Actions"):
+            validation.check_results(policy(), "beta", rows, jobs)
+
+    def test_a_runner_with_no_step_and_a_missing_job_both_refuse(self):
+        rows = self.results("beta")
+        rows["check-0"]["result"] = "cancelled"
+        with self.assertRaisesRegex(ValueError, "no step is recorded"):
+            validation.check_results(policy(), "beta", rows, [{
+                "name": "check-0 / Core and iOS tests", "status": "completed",
+                "conclusion": "cancelled", "runner_name": "GitHub Actions 1", "steps": []}])
+        with self.assertRaisesRegex(ValueError, "no job of this run carries this name"):
+            validation.check_results(policy(), "beta", rows, [])
+
+    def test_a_green_profile_names_nothing(self):
+        self.assertEqual(
+            validation.check_results(policy(), "beta", self.results("beta")), ())
+
+    def test_the_gate_publishes_the_count_where_the_release_reads_it(self):
+        with tempfile.TemporaryDirectory() as area:
+            paths = {name: os.path.join(area, name)
+                     for name in ("GITHUB_OUTPUT", "GITHUB_ENV", "GITHUB_STEP_SUMMARY")}
+            with patch.dict(os.environ, {**paths, "GITHUB_REPOSITORY": "owner/repo"}):
+                validation.publish(("check-0", "beta-check-0"))
+                validation.publish(())
+            for env_name, key in (("GITHUB_OUTPUT", "unevaluated"),
+                                  ("GITHUB_ENV", "UNELEVALUATED_LEGS")):
+                with open(paths[env_name], encoding="utf-8") as handle:
+                    written = handle.read()
+                self.assertIn(key + "=unevaluated: 2 (owner/repo#check-0, "
+                              "owner/repo#beta-check-0)\n", written)
+                self.assertIn(key + "=\n", written)
+                self.assertNotIn("unevaluated: 0", written)
+            with open(paths["GITHUB_STEP_SUMMARY"], encoding="utf-8") as handle:
+                self.assertIn("unevaluated: 2 (owner/repo#check-0", handle.read())
+
+    def test_a_gate_output_that_cannot_be_written_fails(self):
+        with tempfile.TemporaryDirectory() as area:
+            missing = os.path.join(area, "missing", "output")
+            with patch.dict(
+                os.environ,
+                {"GITHUB_OUTPUT": missing, "GITHUB_ENV": "",
+                 "GITHUB_STEP_SUMMARY": missing},
+            ):
+                with self.assertRaises(OSError):
+                    validation.publish(())
+            with patch.dict(
+                os.environ,
+                {"GITHUB_OUTPUT": "", "GITHUB_ENV": "",
+                 "GITHUB_STEP_SUMMARY": missing},
+            ):
+                validation.publish(())
+
+    @GENERATOR_ONLY
+    def test_the_rendered_profile_carries_the_token_and_its_output(self):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("install_release", INSTALLER)
+        generator = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(generator)
+        gate = generator.release_quality(policy())["jobs"]["gate"]
+        self.assertEqual(gate["steps"][1]["env"]["GH_TOKEN"], generator.GITHUB_TOKEN)
+        self.assertEqual(gate["steps"][1]["id"], "profile")
+        self.assertEqual(gate["outputs"]["unevaluated"],
+                         "${{ steps.profile.outputs.unevaluated }}")
+        pipeline = generator.release({**policy(), "repository": "owner/repo",
+                                      "versioning": {"kind": "single"},
+                                      "release_notes": "CHANGELOG.md"})
+        self.assertEqual(pipeline["jobs"]["gate"]["outputs"]["unevaluated"],
+                         "${{ steps.unevaluated.outputs.unevaluated }}")
+        self.assertEqual(pipeline["jobs"]["gate"]["steps"][-1]["env"]["LEGS"],
+                         "${{ needs.checks.outputs.unevaluated || "
+                         "steps.profile.outputs.unevaluated }}")
+        for job in ("candidate", "final"):
+            step = next(item for item in pipeline["jobs"][job]["steps"]
+                        if "UNELEVALUATED_LEGS" in (item.get("env") or {}))
+            self.assertEqual(step["env"]["UNELEVALUATED_LEGS"],
+                             "${{ needs.gate.outputs.unevaluated }}")
+        legacy = generator.release({**policy(), "repository": "owner/repo",
+                                    "channel_validation_workflows": {}, "versioning": None})
+        self.assertNotIn("outputs", legacy["jobs"]["gate"])
+
+    @GENERATOR_ONLY
+    def test_the_runtime_ships_the_evidence_reader_the_gate_imports(self):
+        """A consumer runs `release_validation.py`, which imports its sibling module."""
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("install_release", INSTALLER)
+        generator = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(generator)
+        shipped = generator.runtime_release_files(ROOT, policy())
+        self.assertIn("scripts/unevaluated_legs.py", shipped)
+        self.assertIn("scripts/release_validation.py", shipped)
 
     def test_legacy_policy_does_not_require_new_run_api_calls(self):
         with patch.object(rc.GitHub, "pages") as pages:

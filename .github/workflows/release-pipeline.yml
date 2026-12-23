@@ -76,6 +76,7 @@ jobs:
       build: ${{ steps.metadata.outputs.build }}
       status: ${{ steps.metadata.outputs.status }}
       plan_artifact: ${{ steps.metadata.outputs.plan_artifact }}
+      source_unevaluated: ${{ steps.metadata.outputs.source_unevaluated }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
@@ -190,21 +191,86 @@ jobs:
     if: ${{ always() && (needs.prepare.outputs.build == 'true' || needs.prepare.outputs.status == 'version-required') }}
     runs-on: ${{ fromJSON(((contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && (github.event.repository.private == true && (vars.CI_RUNNER_PIN_RELEASE != '' && vars.CI_RUNNER_PIN_RELEASE))) || ((contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && (vars.CI_RUNNER_RELEASE_LABELS != '' && vars.CI_RUNNER_RELEASE_LABELS)) || ((contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && (github.event.repository.private == true && (vars.CI_RUNNER_LABELS != '' && vars.CI_RUNNER_LABELS))) || ((github.event.repository.private != true || (vars.CI_HOSTED_RUNNERS_ENABLED != 'false' && vars.CI_RUNNER_HOSTED_BUDGET != 'exhausted' && vars.CI_HOSTED_BUDGET != 'exhausted')) && (vars.CI_RUNNER_HOSTED_LABELS != '' && vars.CI_RUNNER_HOSTED_LABELS)) || (github.event.repository.private == true && !((contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))) && '["untrusted-event-refused"]') || ((github.event.repository.private != true || (vars.CI_HOSTED_RUNNERS_ENABLED != 'false' && vars.CI_RUNNER_HOSTED_BUDGET != 'exhausted' && vars.CI_HOSTED_BUDGET != 'exhausted')) && '["ubuntu-24.04"]') || '["hosted-budget-exhausted"]') }}
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
-      - env:
+      - id: profile
+        env:
           RESULTS: ${{ toJSON(needs) }}
+          GH_TOKEN: ${{ github.token }}
           FUZZ_REQUIRED: ${{ github.event.repository.private == false && github.event_name == 'workflow_dispatch' && github.event.inputs.channel == 'rc' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
         run: |
           python3 - <<'PY'
-          import json, os
+          import json, os, urllib.error, urllib.request
           results = json.loads(os.environ['RESULTS'])
           expected = dict.fromkeys(('prepare', 'checks', 'build', 'proven'), 'success')
           if results.get('prepare', {}).get('outputs', {}).get('status') == 'version-required':
               expected['build'] = 'skipped'
+          absent = []
+
+
+          def segments(job):
+              return [part.strip() for part in str(job.get('name') or '').split(' / ')]
+
+
+          def label(job):
+              parts = segments(job)
+              if not parts:
+                  return str(job.get('name') or 'unknown')
+              return (parts[1] + ':' + parts[-1]) if len(parts) > 2 else parts[-1]
+
+
+          def jobs():
+              """Every job this attempt recorded: the only record of whether one ever ran."""
+              base = (os.environ.get('GITHUB_API_URL') or 'https://api.github.com').rstrip('/')
+              path = ('/repos/' + os.environ.get('GITHUB_REPOSITORY', '') + '/actions/runs/' +
+                      os.environ.get('GITHUB_RUN_ID', '') + '/attempts/' +
+                      (os.environ.get('GITHUB_RUN_ATTEMPT') or '1') + '/jobs?per_page=100')
+              request = urllib.request.Request(base + path, headers={
+                  'Authorization': 'Bearer ' + (os.environ.get('GH_TOKEN') or ''),
+                  'Accept': 'application/vnd.github+json',
+                  'X-GitHub-Api-Version': '2022-11-28',
+                  'User-Agent': 'venus-os-ci-toolkit-release-gate'})
+              try:
+                  with urllib.request.urlopen(request, timeout=30) as response:
+                      return json.load(response).get('jobs') or [], ''
+              except (urllib.error.HTTPError, OSError, ValueError) as error:
+                  return None, str(error)
+
+
+          def explained_by_its_aggregate():
+              """Whether a cancelled call is the aggregate that passed over absent workers.
+
+              A call's outputs do not survive its cancellation, so the verdict is read
+              from its own CI gate job, and the workers nobody placed are named.
+              """
+              recorded, why = jobs()
+              if recorded is None:
+                  return 'this run\'s jobs could not be read: ' + why
+              gates = [job for job in recorded if 'CI gate' in segments(job)]
+              if len(gates) != 1:
+                  return ('no single CI gate job of this run carries the verdict, '
+                          'so the cancellation cannot be told')
+              gate = gates[0]
+              if str(gate.get('status') or '') != 'completed':
+                  return 'the CI gate job has not settled: ' + str(gate.get('status') or 'unknown')
+              if str(gate.get('conclusion') or '') != 'success':
+                  return ('the CI gate job settled ' + str(gate.get('conclusion') or 'unknown') +
+                          ', so the validation did not pass')
+              for job in recorded:
+                  if str(job.get('status') or '') != 'completed':
+                      continue
+                  if str(job.get('runner_name') or '').strip() or (job.get('steps') or []):
+                      continue
+                  absent.append(label(job))
+              return ''
+
+
           expected['fuzz'] = 'success' if os.environ['FUZZ_REQUIRED'] == 'true' else 'skipped'
           if set(results) != set(expected):
               raise SystemExit('Release job inventory differs')
@@ -214,10 +280,47 @@ jobs:
                   raise SystemExit('Release blocked: no proof covers this tree')
               expected['checks'] = 'skipped'
               print('Release gate: ' + str(proof.get('outputs', {}).get('reason')))
-          failed = {name: results.get(name, {}).get('result') for name, result in expected.items() if results.get(name, {}).get('result') != result}
+          failed = {}
+          for name, result in expected.items():
+              actual = results.get(name, {}).get('result')
+              if actual == result:
+                  continue
+              if name == 'checks' and actual in ('cancelled', 'abandoned', 'timed_out'):
+                  why = explained_by_its_aggregate()
+                  if not why:
+                      continue
+                  failed[name] = {'actual': actual, 'expected': result, 'evidence': why}
+                  continue
+              failed[name] = actual
+          line = 'unevaluated: ' + str(len(absent)) + (
+              ' (' + ', '.join(os.environ.get('GITHUB_REPOSITORY', '') + '#' + name
+                               for name in absent) + ')' if absent else '')
+          summary = os.environ.get('GITHUB_STEP_SUMMARY')
+          if summary:
+              try:
+                  with open(summary, 'a', encoding='utf-8') as handle:
+                      handle.write('\n' + line + '\n')
+              except OSError:
+                  pass
+          output = os.environ.get('GITHUB_OUTPUT')
+          if output:
+              try:
+                  with open(output, 'a', encoding='utf-8') as handle:
+                      handle.write('unevaluated=' + line + '\n')
+              except OSError:
+                  pass
+          print(line)
           if failed:
               raise SystemExit(f'Release blocked: {failed}')
           PY
+      - name: Record what validation did not evaluate
+        id: unevaluated
+        env:
+          LEGS: ${{ needs.checks.outputs.unevaluated || steps.profile.outputs.unevaluated }}
+        run: |
+          printf 'unevaluated=%s\n' "$LEGS" >> "$GITHUB_OUTPUT"
+    outputs:
+      unevaluated: ${{ steps.unevaluated.outputs.unevaluated }}
   candidate:
     needs:
       - prepare
@@ -271,6 +374,8 @@ jobs:
           RELEASE_EXECUTION_CHECK_RUN_ID: ${{ job.check_run_id }}
           CHANNEL: ${{ needs.prepare.outputs.channel }}
           VERSION: ${{ needs.prepare.outputs.version }}
+          UNELEVALUATED_LEGS: ${{ needs.gate.outputs.unevaluated }}
+          SOURCE_UNEVALUATED_JOBS: ${{ needs.prepare.outputs.source_unevaluated }}
         run: python3 scripts/release_versioned.py publish --repo "$GITHUB_REPOSITORY" --assets .release-assets
       - name: Store immutable promotion evidence
         if: ${{ steps.publication.outputs.status != 'superseded' && steps.publication.outputs.status != 'reused' }}
@@ -374,6 +479,8 @@ jobs:
           RELEASE_EXECUTION_CHECK_RUN_ID: ${{ job.check_run_id }}
           CHANNEL: ${{ needs.prepare.outputs.channel }}
           VERSION: ${{ needs.prepare.outputs.version }}
+          UNELEVALUATED_LEGS: ${{ needs.gate.outputs.unevaluated }}
+          SOURCE_UNEVALUATED_JOBS: ${{ needs.prepare.outputs.source_unevaluated }}
         run: python3 scripts/release_versioned.py publish --repo "$GITHUB_REPOSITORY" --assets .release-assets
       - name: Store immutable promotion evidence
         if: ${{ steps.publication.outputs.status != 'superseded' && steps.publication.outputs.status != 'reused' }}
@@ -388,9 +495,9 @@ jobs:
   fuzz:
     needs: prepare
     if: ${{ needs.prepare.outputs.build == 'true' && github.event.repository.private == false && github.event_name == 'workflow_dispatch' && github.event.inputs.channel == 'rc' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
-    uses: victron-venus/venus-os-ci-toolkit/.github/workflows/fuzz.yml@6c521c07826fb8e6ab5a9cb8045f793e79d17e1c # main
+    uses: victron-venus/venus-os-ci-toolkit/.github/workflows/fuzz.yml@909a3f8a0d3100af95171835ea9c3a45df2c4d86 # main
     with:
-      toolkit-ref: 6c521c07826fb8e6ab5a9cb8045f793e79d17e1c
+      toolkit-ref: 909a3f8a0d3100af95171835ea9c3a45df2c4d86
       release-plan-artifact: ${{ needs.prepare.outputs.plan_artifact }}
     permissions:
       contents: read

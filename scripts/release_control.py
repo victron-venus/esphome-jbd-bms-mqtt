@@ -134,6 +134,12 @@ VERSION_RE = re.compile(VERSION_PATTERN, re.ASCII)
 # publish refuses the marker; prerelease channels may ship it, because they publish
 # daily and must not stop on a note a human has not written yet.
 RELEASE_OWNER_MARKER = "TODO(release-owner)"
+# The bump pass writes the placeholder as a line of its own under `### Upgrade` and
+# `### Security`. A changelog that names it in a sentence describes the guard rather
+# than leaving a note unwritten, and a substring test refused `v0.1.20-rc.4` for
+# exactly that sentence.
+RELEASE_OWNER_LINE = re.compile(
+    r"^[ \t]*" + re.escape(RELEASE_OWNER_MARKER) + r"[ \t]*$", re.MULTILINE)
 TAG_RE = re.compile(
     "v"
     + VERSION_PATTERN
@@ -2355,6 +2361,44 @@ def release_gate_ready(
 
 # Keep the independently verified provenance fields explicit at each call site.
 # pylint: disable-next=too-many-arguments
+NEVER_EVALUATED_JOB = frozenset({"cancelled", "abandoned", "timed_out"})
+
+
+def unplaced_jobs(gh: GitHub, run_id: int, attempt: int) -> tuple[str, ...]:
+    """The jobs of a run nobody was placed on, or a refusal naming what it ran.
+
+    A matrix worker GitHub never placed settles `cancelled` with `runner_name: ""`
+    and no step, and it makes the run's own conclusion `failure` even when every
+    gate in the run succeeded. That absence is returned by name; a job that took a
+    step and did not succeed is a verdict and refuses here, and evidence that
+    cannot be told apart refuses with what it could not distinguish.
+    """
+    jobs = gh.pages(f"actions/runs/{run_id}/attempts/{attempt}/jobs", "jobs")
+    require(jobs, "Source run recorded no jobs")
+    absent = []
+    for job in jobs:
+        name = str(job.get("name") or "unknown")
+        require(job.get("status") == "completed",
+                f"Source job {name} has not settled: it is {job.get('status') or 'unknown'}")
+        conclusion = str(job.get("conclusion") or "unknown")
+        if conclusion in {"success", "skipped"}:
+            continue
+        runner = str(job.get("runner_name") or "").strip()
+        steps = job.get("steps") or []
+        if steps:
+            raise ReleaseError(
+                f"Source job {name} settled {conclusion} after {len(steps)} step(s) on "
+                f"{runner or 'no runner'}")
+        require(not runner,
+                f"Runner {runner} was assigned to {name} and no step is recorded, so "
+                "whether it evaluated cannot be told")
+        require(conclusion in NEVER_EVALUATED_JOB,
+                f"Source job {name} settled {conclusion}, which is a verdict rather than "
+                "the absence of a runner")
+        absent.append(name)
+    return tuple(absent)
+
+
 def validate_run(
     gh: GitHub,
     run: JSONObject,
@@ -2363,20 +2407,34 @@ def validate_run(
     attempt: int,
     completed: bool,
     gate: bool = True,
-) -> None:
-    """Verify run provenance and require one explicitly successful Release gate."""
+) -> tuple[str, ...]:
+    """Verify run provenance and require one explicitly successful Release gate.
+
+    A run GitHub concludes `failure` because a worker was never placed is not a
+    verdict: its own gate is, and so is every job that ran. When the conclusion is
+    not `success` this reads the run's jobs and returns the ones nobody was placed
+    on, so the caller can state them; everything else still refuses.
+    """
     validate_run_provenance(gh, run, info, sha, attempt)
+    absent: tuple[str, ...] = ()
     if completed:
-        require(
-            run.get("status") == "completed" and run.get("conclusion") == "success",
-            "Source run has not completed successfully",
-        )
+        if run.get("status") == "completed" and run.get("conclusion") == "success":
+            absent = ()
+        else:
+            require(run.get("status") == "completed",
+                    "Source run has not settled: it is "
+                    f"{run.get('status') or 'unknown'}")
+            absent = unplaced_jobs(gh, positive(run.get("id"), RUN_ID_LABEL), attempt)
+            require(absent,
+                    "Source run concluded "
+                    f"{run.get('conclusion') or 'unknown'} with no unplaced job to explain it")
     else:
         require(
             run.get("status") == "in_progress", "Publication run is not in progress"
         )
     if gate:
         release_gate_ready(gh, positive(run.get("id"), RUN_ID_LABEL), sha, attempt)
+    return absent
 
 
 class ExecutionJobProof(NamedTuple):
@@ -3313,7 +3371,7 @@ def require_release_owner_notes(prerelease: bool, body: str) -> None:
     if prerelease:
         return
     require(
-        RELEASE_OWNER_MARKER not in body,
+        not RELEASE_OWNER_LINE.search(body),
         f"A stable release may not publish the {RELEASE_OWNER_MARKER} placeholder: `### Upgrade`"
         " and `### Security` are the release owner's guidance, not a note a pass invented",
     )
