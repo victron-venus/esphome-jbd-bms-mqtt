@@ -78,8 +78,6 @@ bash scripts/install-hooks.sh
 git reads `core.hooksPath` from the clone's own configuration, so no workflow can
 install them for you: a clone that never ran this commits unguarded.
 
-```
-
 Callable validation workflows:
 - `.github/workflows/validate.yml`
 - `.github/workflows/ci.yml`

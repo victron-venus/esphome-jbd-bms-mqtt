@@ -256,7 +256,7 @@ PROVEN_JOB = "proven"
 PROOF_STEP = "Prove the merged tree against the gate that already passed it"
 PROOF_ARTIFACT = "release-proven-head"
 CHECKED_JOBS = re.compile(r"dict\.fromkeys\(\('prepare', 'checks', 'build'(?:, 'sign')?\)")
-VERDICT_LINE = "failed = {name: results.get(name, {})"
+VERDICT_LINE = "failed = {}\n"
 PROOF_BLOCK = (
     "if results['checks']['result'] == 'skipped':\n"
     "    proof = results['proven']\n"

@@ -692,6 +692,25 @@ class ReleaseOwnerMarkerTests(unittest.TestCase):
             False, "## Changes in 1.2.4\n\n### Upgrade\n\nNo migration is required.\n"
         )
 
+    def test_a_changelog_entry_that_names_the_marker_is_not_the_placeholder(self):
+        """`v0.1.20-rc.4` was refused for a sentence describing this very guard."""
+        release.require_release_owner_notes(
+            False,
+            "## Changes in 1.2.4\n\n### Added\n\n- release: a stable release refuses "
+            "the placeholder a new cycle is opened with, `TODO(release-owner)`, until the "
+            "owner writes the section.\n\n### Upgrade\n\nRe-render the pin.\n",
+        )
+
+    def test_the_placeholder_on_a_line_of_its_own_still_refuses(self):
+        with self.assertRaisesRegex(
+            release.ReleaseError, "may not publish the TODO\\(release-owner\\) placeholder"
+        ):
+            release.require_release_owner_notes(
+                False,
+                "## Changes in 1.2.4\n\n### Upgrade\n\nRe-render.\n\n"
+                "### Security\n\n  TODO(release-owner)  \n",
+            )
+
     def test_the_publisher_asks_before_it_touches_anything(self):
         class Untouched:
             repo = "owner/example"
