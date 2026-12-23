@@ -60,6 +60,26 @@ python3 scripts/release.py check
 python3 scripts/release.py status
 ```
 
+## Commit hooks
+
+`.githooks/pre-commit` and `.githooks/commit-msg` are rendered with the rest of
+this tree and refuse a commit for the first thing a push would reject: workflow
+and action contracts, lockfile sync, formatting and lint on changed files,
+rendered-file drift and the source inventory, plus a `Co-authored-by:` trailer or
+a tool attribution line in the message. Each check invokes a checker this tree
+already runs in CI and names every check it could not run.
+
+Install them once per clone, from the tree root:
+
+```bash
+bash scripts/install-hooks.sh
+```
+
+git reads `core.hooksPath` from the clone's own configuration, so no workflow can
+install them for you: a clone that never ran this commits unguarded.
+
+```
+
 Callable validation workflows:
 - `.github/workflows/validate.yml`
 - `.github/workflows/ci.yml`

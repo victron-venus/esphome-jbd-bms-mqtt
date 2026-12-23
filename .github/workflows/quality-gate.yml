@@ -44,6 +44,46 @@ jobs:
           args=()
           if [[ "$FORCE_FULL" == true ]]; then args+=(--force); fi
           python3 scripts/change_scope.py "${args[@]}" --documentation-paths-json "$DOCUMENTATION_PATHS" --required-paths-json "$REQUIRED_PATHS" --platform-paths-json "$PLATFORM_PATHS"
+  attribution:
+    name: No attribution
+    runs-on: ${{ fromJSON((github.event.repository.private != true || (vars.CI_HOSTED_RUNNERS_ENABLED != 'false' && vars.CI_RUNNER_HOSTED_BUDGET != 'exhausted' && vars.CI_HOSTED_BUDGET != 'exhausted')) && '["ubuntu-24.04"]' || (((contains(fromJSON('["pull_request","pull_request_target","pull_request_review"]'), github.event_name) && github.event.pull_request.head.repo.full_name == github.repository) || (contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))) && github.event.repository.private == true && vars.CI_RUNNER_CONTROL_LABELS != '' && vars.CI_RUNNER_CONTROL_LABELS) || vars.CI_METADATA_LABELS != '' && vars.CI_METADATA_LABELS || (((contains(fromJSON('["pull_request","pull_request_target","pull_request_review"]'), github.event_name) && github.event.pull_request.head.repo.full_name == github.repository) || (contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))) && (github.event.repository.private == true && (vars.CI_RUNNER_PIN_METADATA != '' && vars.CI_RUNNER_PIN_METADATA))) || (((contains(fromJSON('["pull_request","pull_request_target","pull_request_review"]'), github.event_name) && github.event.pull_request.head.repo.full_name == github.repository) || (contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))) && (vars.CI_RUNNER_METADATA_LABELS != '' && vars.CI_RUNNER_METADATA_LABELS)) || ((github.event.repository.private != true || (vars.CI_HOSTED_RUNNERS_ENABLED != 'false' && vars.CI_RUNNER_HOSTED_BUDGET != 'exhausted' && vars.CI_HOSTED_BUDGET != 'exhausted')) && (vars.CI_RUNNER_HOSTED_LABELS != '' && vars.CI_RUNNER_HOSTED_LABELS)) || (github.event.repository.private == true && !(((contains(fromJSON('["pull_request","pull_request_target","pull_request_review"]'), github.event_name) && github.event.pull_request.head.repo.full_name == github.repository) || (contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)))) && '["untrusted-event-refused"]') || ((github.event.repository.private != true || (vars.CI_HOSTED_RUNNERS_ENABLED != 'false' && vars.CI_RUNNER_HOSTED_BUDGET != 'exhausted' && vars.CI_HOSTED_BUDGET != 'exhausted')) && '["ubuntu-24.04"]') || '["hosted-budget-exhausted"]') }}
+    timeout-minutes: 5
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Refuse an unknown co-author or AI attribution
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          python3 scripts/check_attribution.py --event-name "$EVENT_NAME"
+    needs:
+      - scope
+  agent-config:
+    name: No agent configuration
+    runs-on: ${{ fromJSON((github.event.repository.private != true || (vars.CI_HOSTED_RUNNERS_ENABLED != 'false' && vars.CI_RUNNER_HOSTED_BUDGET != 'exhausted' && vars.CI_HOSTED_BUDGET != 'exhausted')) && '["ubuntu-24.04"]' || (((contains(fromJSON('["pull_request","pull_request_target","pull_request_review"]'), github.event_name) && github.event.pull_request.head.repo.full_name == github.repository) || (contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))) && github.event.repository.private == true && vars.CI_RUNNER_CONTROL_LABELS != '' && vars.CI_RUNNER_CONTROL_LABELS) || vars.CI_METADATA_LABELS != '' && vars.CI_METADATA_LABELS || (((contains(fromJSON('["pull_request","pull_request_target","pull_request_review"]'), github.event_name) && github.event.pull_request.head.repo.full_name == github.repository) || (contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))) && (github.event.repository.private == true && (vars.CI_RUNNER_PIN_METADATA != '' && vars.CI_RUNNER_PIN_METADATA))) || (((contains(fromJSON('["pull_request","pull_request_target","pull_request_review"]'), github.event_name) && github.event.pull_request.head.repo.full_name == github.repository) || (contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))) && (vars.CI_RUNNER_METADATA_LABELS != '' && vars.CI_RUNNER_METADATA_LABELS)) || ((github.event.repository.private != true || (vars.CI_HOSTED_RUNNERS_ENABLED != 'false' && vars.CI_RUNNER_HOSTED_BUDGET != 'exhausted' && vars.CI_HOSTED_BUDGET != 'exhausted')) && (vars.CI_RUNNER_HOSTED_LABELS != '' && vars.CI_RUNNER_HOSTED_LABELS)) || (github.event.repository.private == true && !(((contains(fromJSON('["pull_request","pull_request_target","pull_request_review"]'), github.event_name) && github.event.pull_request.head.repo.full_name == github.repository) || (contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)))) && '["untrusted-event-refused"]') || ((github.event.repository.private != true || (vars.CI_HOSTED_RUNNERS_ENABLED != 'false' && vars.CI_RUNNER_HOSTED_BUDGET != 'exhausted' && vars.CI_HOSTED_BUDGET != 'exhausted')) && '["ubuntu-24.04"]') || '["hosted-budget-exhausted"]') }}
+    timeout-minutes: 5
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Refuse a tracked agent instruction file
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          python3 scripts/check_agent_config.py --event-name "$EVENT_NAME"
+    needs:
+      - scope
   check-0:
     uses: ./.github/workflows/validate.yml
     permissions:
@@ -147,6 +187,8 @@ jobs:
     name: CI gate
     needs:
       - scope
+      - attribution
+      - agent-config
       - check-0
       - check-1
       - check-2
@@ -170,9 +212,9 @@ jobs:
           python3 - <<'PY'
           import json, os
           results = json.loads(os.environ['RESULTS'])
-          expected = ['check-0', 'check-1', 'check-2', 'check-3', 'check-4', 'check-5', 'release-contracts', 'scope', 'workflow-contracts']
-          always = ['check-2', 'check-3', 'scope', 'workflow-contracts']
-          prerequisites = {'check-0': ('scope', 'workflow-contracts'), 'check-1': ('scope', 'workflow-contracts'), 'check-2': ('scope', 'workflow-contracts'), 'check-3': ('scope', 'workflow-contracts'), 'check-4': ('scope', 'workflow-contracts'), 'check-5': ('scope', 'workflow-contracts'), 'release-contracts': ('scope',), 'scope': (), 'workflow-contracts': ('scope',)}
+          expected = ['agent-config', 'attribution', 'check-0', 'check-1', 'check-2', 'check-3', 'check-4', 'check-5', 'release-contracts', 'scope', 'workflow-contracts']
+          always = ['agent-config', 'attribution', 'check-2', 'check-3', 'scope', 'workflow-contracts']
+          prerequisites = {'agent-config': ('scope',), 'attribution': ('scope',), 'check-0': ('scope', 'workflow-contracts'), 'check-1': ('scope', 'workflow-contracts'), 'check-2': ('scope', 'workflow-contracts'), 'check-3': ('scope', 'workflow-contracts'), 'check-4': ('scope', 'workflow-contracts'), 'check-5': ('scope', 'workflow-contracts'), 'release-contracts': ('scope',), 'scope': (), 'workflow-contracts': ('scope',)}
           if set(results) != set(expected) or set(prerequisites) != set(expected):
               raise SystemExit('Validation job inventory differs')
           scope = results['scope']
