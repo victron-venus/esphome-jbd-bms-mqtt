@@ -37,7 +37,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: victron-venus/venus-os-ci-toolkit
-          ref: 7bfbe9d92582b138fe3c7d27c2b199cb3dfc97cf
+          ref: 20b6abe639e90b78e11b74ec0676a366b55e607f
           path: .scorecard-toolkit
           persist-credentials: false
       - name: Set up the scanner build toolchain
