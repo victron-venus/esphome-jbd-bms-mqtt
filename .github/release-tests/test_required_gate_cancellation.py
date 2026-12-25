@@ -45,7 +45,16 @@ class RequiredGateCancellationTests(unittest.TestCase):
         # The aggregate's own always-run set is what authorizes a docs-only skip;
         # it is not the policy's validator list, which cannot name built-in jobs.
         cls.documentation_required = set(ast.literal_eval(declared.split("=", 1)[1].strip()))
-        if not {"scope", "workflow-contracts"} <= cls.documentation_required:
+        # The renderer adds `workflow-contracts` to the always-run set only for a
+        # single-entry tree whose policy always validates a validator; a consumer
+        # without that job has nothing to require here.
+        required_builtins = {"scope"}
+        if (
+            "workflow-contracts" in workflow["jobs"]
+            and always_workflows
+        ):
+            required_builtins.add("workflow-contracts")
+        if not required_builtins <= cls.documentation_required:
             raise AssertionError("Aggregate always-run set omits required checks")
         cls.policy_documentation_required = {
             validators[reference] for reference in always_workflows
