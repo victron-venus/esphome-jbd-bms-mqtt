@@ -257,6 +257,15 @@ PROOF_STEP = "Prove the merged tree against the gate that already passed it"
 PROOF_ARTIFACT = "release-proven-head"
 CHECKED_JOBS = re.compile(r"dict\.fromkeys\(\('prepare', 'checks', 'build'(?:, 'sign')?\)")
 VERDICT_LINE = "failed = {}\n"
+# A build that needs the validators (because it carries signing credentials) must
+# still run when the proof stands the validators down, while a failed validator
+# still blocks it. `!cancelled()` keeps GitHub's implicit success() guard from
+# skipping the build over the skipped `checks` dependency.
+BUILD_CONDITION = (
+    "${{ !cancelled() && needs.prepare.outputs.build == 'true' && "
+    "(needs.checks.result == 'success' || "
+    "(needs.checks.result == 'skipped' && needs.proven.outputs.proven == 'true')) }}"
+)
 PROOF_BLOCK = (
     "if results['checks']['result'] == 'skipped':\n"
     "    proof = results['proven']\n"
@@ -353,6 +362,16 @@ def apply(workflow, *, runners, upload, checkout, token, due):
     if rewritten.count("needs.proven.outputs.proven") != 1:
         raise ValueError("Release quality gate condition changed; review the proof")
     checks["if"] = rewritten
+    build = jobs.get("build")
+    if isinstance(build, dict):
+        needs = build.get("needs")
+        if isinstance(needs, str):
+            needs = [needs]
+        if isinstance(needs, list) and "checks" in needs:
+            if PROVEN_JOB not in needs:
+                needs.append(PROVEN_JOB)
+            build["needs"] = needs
+            build["if"] = BUILD_CONDITION
     if PROVEN_JOB not in gate["needs"]:
         gate["needs"].append(PROVEN_JOB)
     source = gate_script(gate)
@@ -373,6 +392,11 @@ def validate_workflow(workflow):
     if PROVEN_JOB not in jobs:
         return
     proven, checks, gate = jobs[PROVEN_JOB], jobs.get("checks", {}), jobs.get("gate", {})
+    build = jobs.get("build")
+    build_needs = build.get("needs") if isinstance(build, dict) else None
+    if isinstance(build_needs, str):
+        build_needs = [build_needs]
+    build_requires_checks = isinstance(build_needs, list) and "checks" in build_needs
     if (
         proven.get("needs") != "prepare"
         or proven.get("uses") is not None
@@ -384,6 +408,8 @@ def validate_workflow(workflow):
         or PROVEN_JOB not in gate.get("needs", [])
         or "proven" not in gate_script(gate)
         or PROOF_BLOCK not in gate_script(gate)
+        or (build_requires_checks and (
+            PROVEN_JOB not in build_needs or build.get("if") != BUILD_CONDITION))
     ):
         raise ValueError("Release proof differs from reviewed policy")
 

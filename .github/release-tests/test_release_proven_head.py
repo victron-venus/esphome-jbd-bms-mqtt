@@ -45,6 +45,17 @@ def commit(tree):
     return {"tree": {"sha": tree}}
 
 
+def build_runs(condition, checks_result, proven):
+    """Evaluate the rendered build condition for one checks/proven outcome."""
+    expression = condition.removeprefix("${{").removesuffix("}}").strip()
+    expression = expression.replace("!cancelled()", "True")
+    expression = expression.replace("needs.prepare.outputs.build", "'true'")
+    expression = expression.replace("needs.checks.result", repr(checks_result))
+    expression = expression.replace("needs.proven.outputs.proven", repr(proven))
+    expression = expression.replace("&&", " and ").replace("||", " or ")
+    return bool(eval(expression, {"__builtins__": {}}, {}))  # nosec B307 - fixed rendered condition
+
+
 class CandidateTests(unittest.TestCase):
     def test_a_successful_pull_request_run_at_a_matching_tree_is_a_candidate(self):
         self.assertEqual(proven.proving_head(run(), repo=REPO, now=NOW), PROVEN_HEAD)
@@ -266,6 +277,32 @@ class RenderTests(unittest.TestCase):
         self.assertIn("proven", job["needs"])
         self.assertIn(proven.PROOF_BLOCK, job["steps"][0]["run"])
         self.assertIn("(('prepare', 'checks', 'build', 'proven')", job["steps"][0]["run"])
+
+    def test_a_signing_build_runs_when_the_proof_stands_the_gate_down(self):
+        """A build that needs the validators still runs when they are proven skipped."""
+        workflow = self.workflow()
+        workflow["jobs"]["build"] = {
+            "needs": ["prepare", "checks"],
+            "if": "${{ needs.prepare.outputs.build == 'true' }}",
+            "uses": "./.github/workflows/release-build.yml",
+        }
+        applied = proven.apply(
+            workflow,
+            runners=["ubuntu-24.04"],
+            upload="actions/upload-artifact@v7",
+            checkout="actions/checkout@v7",
+            token="${{ github.token }}",  # nosec B106 - a GitHub expression, not a credential
+            due=DUE,
+        )
+        build = applied["jobs"]["build"]
+        self.assertEqual(build["needs"], ["prepare", "checks", "proven"])
+        self.assertEqual(build["if"], proven.BUILD_CONDITION)
+        self.assertTrue(build_runs(build["if"], "skipped", "true"))
+        self.assertTrue(build_runs(build["if"], "success", "false"))
+        self.assertFalse(build_runs(build["if"], "failure", "true"))
+        self.assertFalse(build_runs(build["if"], "failure", "false"))
+        self.assertFalse(build_runs(build["if"], "skipped", "false"))
+        proven.validate_workflow(yaml.safe_load(yaml.safe_dump(applied)))
 
     def test_the_contract_accepts_the_rendered_shape(self):
         proven.validate_workflow(yaml.safe_load(yaml.safe_dump(self.applied())))
