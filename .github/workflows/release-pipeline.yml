@@ -495,9 +495,9 @@ jobs:
   fuzz:
     needs: prepare
     if: ${{ needs.prepare.outputs.build == 'true' && github.event.repository.private == false && github.event_name == 'workflow_dispatch' && github.event.inputs.channel == 'rc' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
-    uses: victron-venus/venus-os-ci-toolkit/.github/workflows/fuzz.yml@ff76c0537a8641b63b1c9e4c59c6d363db2263a4 # main
+    uses: victron-venus/venus-os-ci-toolkit/.github/workflows/fuzz.yml@d2117b0e108afcd9f664c9d4461bed990f2c770f # main
     with:
-      toolkit-ref: ff76c0537a8641b63b1c9e4c59c6d363db2263a4
+      toolkit-ref: d2117b0e108afcd9f664c9d4461bed990f2c770f
       release-plan-artifact: ${{ needs.prepare.outputs.plan_artifact }}
     permissions:
       contents: read
