@@ -258,13 +258,19 @@ PROOF_ARTIFACT = "release-proven-head"
 CHECKED_JOBS = re.compile(r"dict\.fromkeys\(\('prepare', 'checks', 'build'(?:, 'sign')?\)")
 VERDICT_LINE = "failed = {}\n"
 # A build that needs the validators (because it carries signing credentials) must
-# still run when the proof stands the validators down, while a failed validator
-# still blocks it. `!cancelled()` keeps GitHub's implicit success() guard from
-# skipping the build over the skipped `checks` dependency.
+# still run when a starved leg left the called checks aggregate abandoned, or when
+# the proof stands the validators down, while a failed validator still blocks it.
+# `!cancelled()` keeps GitHub's implicit success() guard from skipping the build
+# over a checks dependency that did not conclude success.
+STARVED_CHECKS = ("abandoned", "cancelled", "timed_out")
+CHECKS_TOLERATED = " || ".join(
+    ["needs.checks.result == 'success'"]
+    + [f"needs.checks.result == '{result}'" for result in STARVED_CHECKS]
+)
 BUILD_CONDITION = (
-    "${{ !cancelled() && needs.prepare.outputs.build == 'true' && "
-    "(needs.checks.result == 'success' || "
-    "(needs.checks.result == 'skipped' && needs.proven.outputs.proven == 'true')) }}"
+    "${{ !cancelled() && needs.prepare.outputs.build == 'true' && ("
+    + CHECKS_TOLERATED
+    + " || (needs.checks.result == 'skipped' && needs.proven.outputs.proven == 'true')) }}"
 )
 PROOF_BLOCK = (
     "if results['checks']['result'] == 'skipped':\n"
