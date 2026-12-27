@@ -30,6 +30,7 @@ pre-commit-ci[bot]
 codecov[bot]
 sonarcloud[bot]
 step-security-bot
+copilot
 alvit
 4alvit
 4alvit (toolkit pin render)
@@ -38,6 +39,7 @@ toolkit pin render
 29139614+renovate[bot]@users.noreply.github.com
 49699333+dependabot[bot]@users.noreply.github.com
 41898282+github-actions[bot]@users.noreply.github.com
+223556219+copilot@users.noreply.github.com
 272257197+4alvit@users.noreply.github.com
 4alvit@users.noreply.github.com
 alvit.work+4alvit@gmail.com
