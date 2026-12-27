@@ -299,6 +299,8 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(build["if"], proven.BUILD_CONDITION)
         self.assertTrue(build_runs(build["if"], "skipped", "true"))
         self.assertTrue(build_runs(build["if"], "success", "false"))
+        for starved in proven.STARVED_CHECKS:
+            self.assertTrue(build_runs(build["if"], starved, "false"))
         self.assertFalse(build_runs(build["if"], "failure", "true"))
         self.assertFalse(build_runs(build["if"], "failure", "false"))
         self.assertFalse(build_runs(build["if"], "skipped", "false"))
