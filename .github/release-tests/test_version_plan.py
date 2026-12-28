@@ -93,6 +93,37 @@ class PlanTest(unittest.TestCase):
             )
             self.assertEqual(stable["version"], "2.5.42")
 
+    def test_direct_stable_plan_is_stable_only_and_exact(self):
+        for profile in ("final-build", "promote-bytes"):
+            config = policy(promotion=profile)
+            plan = version.create_plan(
+                "1.2.3", "stable", None, SHA, config, 7, direct=True
+            )
+            self.assertIs(plan["direct"], True)
+            self.assertEqual(plan["tag"], "v1.2.3")
+            self.assertEqual(plan["promotion"], profile)
+            self.assertIs(version.validate_plan(plan, config, SHA), plan)
+            self.assertEqual(version.plan_digest(plan), version.plan_digest(dict(plan)))
+        config = policy()
+        for channel, sequence in (("rc", 1), ("beta", 1), ("nightly", "20261008123456.1.1")):
+            with self.subTest(channel=channel), self.assertRaisesRegex(
+                ValueError, "Direct stable requires the stable channel"
+            ):
+                version.create_plan("1.2.3", channel, sequence, SHA, config, direct=True)
+        with self.assertRaisesRegex(ValueError, "boolean"):
+            version.create_plan("1.2.3", "stable", None, SHA, config, direct=1)
+        plan = version.create_plan("1.2.3", "stable", None, SHA, config, 7, direct=True)
+        for broken in (
+            {**plan, "direct": False},
+            {**plan, "direct": "true"},
+            {**plan, "direct": 1},
+        ):
+            with self.subTest(broken=broken.get("direct")), self.assertRaises(ValueError):
+                version.validate_plan(broken)
+        rc_plan = version.create_plan("1.2.3", "rc", 1, SHA, config, 7)
+        with self.assertRaisesRegex(ValueError, "stable channel"):
+            version.validate_plan({**rc_plan, "direct": True})
+
     def test_nightly_identity_is_frozen_and_pep440_has_no_local_suffix(self):
         plan = version.create_plan(
             "1.2.3", "nightly", "20260913235959.123.2", SHA, policy()

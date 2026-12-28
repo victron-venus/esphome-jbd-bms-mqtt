@@ -388,11 +388,15 @@ def check(gh, plan, policy, channel, target, actual):
         "target": target,
         "plan_sha256": version_plan.plan_digest(plan),
     }
-    if channel != "stable":
+    if channel != "stable" or plan.get("direct") is True:
         return {
             **result,
             "status": "not-applicable",
-            "reason": "Candidate has no accepted RC runner expectation",
+            "reason": (
+                "Direct stable has no accepted RC runner expectation"
+                if plan.get("direct") is True
+                else "Candidate has no accepted RC runner expectation"
+            ),
         }
     rc.require(
         plan["promotion"] == "final-build", "Runner preflight requires final-build"

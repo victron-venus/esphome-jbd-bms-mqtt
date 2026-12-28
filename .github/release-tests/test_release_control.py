@@ -4600,8 +4600,24 @@ class CurrentAttemptFreshnessTests(unittest.TestCase):
         self.setup_boundary_fixture()
         self.check()
 
+    def test_setup_step_may_start_seven_seconds_before_job(self):
+        self.setup_boundary_fixture()
+        self.job.update(started_at='2026-11-08T18:46:49Z', completed_at='2026-11-08T18:47:27Z')
+        self.job['steps'][0].update(started_at='2026-11-08T18:46:42Z',
+                                    completed_at='2026-11-08T18:46:49Z')
+        self.check()
+
+    def test_setup_step_early_start_tolerance_stops_at_sixty_seconds(self):
+        self.setup_boundary_fixture()
+        self.job['steps'][0].update(started_at='2026-11-08T18:45:21Z',
+                                    completed_at='2026-11-08T18:46:21Z')
+        self.check()
+        self.job['steps'][0].update(started_at='2026-11-08T18:45:20Z')
+        with self.assertRaisesRegex(rc.ReleaseError, 'outside'):
+            self.check()
+
     def test_setup_boundary_exception_cannot_admit_other_steps_or_intervals(self):
-        for change in ({'started_at': '2026-11-08T18:46:19Z'},
+        for change in ({'started_at': '2026-11-08T18:45:20Z'},
                        {'completed_at': '2026-11-08T18:46:20.500Z'},
                        {'name': 'Run checks'},
                        {'number': 2}, {'number': True}, {'number': '1'},

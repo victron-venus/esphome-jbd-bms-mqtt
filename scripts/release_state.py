@@ -174,6 +174,7 @@ def reserve_plan(
     attempt: int,
     now: datetime,
     parent: dict[str, object] | None = None,
+    direct: bool = False,
 ) -> dict[str, object]:
     """Allocate once per Actions run and bind retries to the exact same inputs."""
     # A boolean policy floor must not pass as an integer.
@@ -189,6 +190,10 @@ def reserve_plan(
         )
         rc.require(
             record.get("parent") == parent, "Run already reserved a different RC"
+        )
+        rc.require(
+            (plan.get("direct") is True) == direct,
+            "Run already reserved a different release mode",
         )
         return plan
     sequence: int | str | None = None
@@ -206,7 +211,9 @@ def reserve_plan(
     floor = cast(dict[str, object], policy["versioning"]).get("build_number_floor", 0)
     rc.require(type(floor) is int and floor >= 0, "Invalid native build counter floor")
     number = max(state["counter"], cast(int, floor)) + 1
-    plan = version_plan.create_plan(base, channel, sequence, source_sha, policy, number)
+    plan = version_plan.create_plan(
+        base, channel, sequence, source_sha, policy, number, direct=direct
+    )
     rc.ensure_absent(gh, cast(str, plan["tag"]))
     if gh.optional(REF_PATH) is None:
         gh.api("git/refs", "POST", {"ref": f"refs/heads/{BRANCH}", "sha": source_sha})

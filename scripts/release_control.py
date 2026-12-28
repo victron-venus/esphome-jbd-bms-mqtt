@@ -140,9 +140,9 @@ RELEASE_OWNER_MARKER = "TODO(release-owner)"
 # exactly that sentence.
 RELEASE_OWNER_LINE = re.compile(
     r"^[ \t]*" + re.escape(RELEASE_OWNER_MARKER) + r"[ \t]*$", re.MULTILINE)
+STABLE_TAG_RE = re.compile("v" + VERSION_PATTERN, re.ASCII)
 TAG_RE = re.compile(
-    "v"
-    + VERSION_PATTERN
+    STABLE_TAG_RE.pattern
     + r"(?:-(?:beta|rc)\.[1-9]\d*|-nightly\.\d{14}\.[1-9]\d*\.[1-9]\d*)?",
     re.ASCII,
 )
@@ -163,7 +163,7 @@ API_PATHS = {
         r"git/ref/heads/release-version-state",
         r"git/ref/heads/(?:[A-Za-z0-9_.~-]|%[0-9A-F]{2})+",
         r"actions/workflows/release-pipeline\.yml/runs\?branch=(?:[A-Za-z0-9_.~-]|%[0-9A-F]{2})+&event=push&head_sha=[0-9a-f]{40}&per_page=100",
-        r"compare/[0-9a-f]{40}\.\.\.(?:[A-Za-z0-9_.~-]|%[0-9A-F]{2})+",
+        r"compare/(?:[0-9a-f]{40}|" + STABLE_TAG_RE.pattern + r")\.\.\.(?:[A-Za-z0-9_.~-]|%[0-9A-F]{2})+",
     ),
     "POST": (r"(?:git/refs|releases)",),
     "PATCH": (r"releases/[1-9]\d*",),
@@ -196,6 +196,7 @@ API_BINARY_READ_TIMEOUT = 120
 API_READ_ATTEMPTS = 3
 FINAL_PUBLICATION_READ_TIMEOUT = 12
 EXECUTING_RUN_WAIT_SECONDS = 300
+SETUP_STEP_EARLY_START_SECONDS = 60
 HTTP_HEADER_SEPARATOR = rb"\r?\n\r?\n"
 HTTP_HEADERS_MISSING = "GitHub response headers are missing or truncated"
 ASSET_DIGEST_PREFIX = "sha256:"
@@ -1810,11 +1811,12 @@ def require_current_fuzzing(gh: GitHub, candidate_policy: JSONObject, current_sh
 
 
 def validate_validation_run(
-    gh: GitHub, run: JSONObject, policy: JSONObject, channel: str
+    gh: GitHub, run: JSONObject, policy: JSONObject, channel: str, *, direct: bool = False
 ) -> None:
     """Require the selected profile and CI gate in the exact run attempt."""
+    require(not direct or channel == "stable", "Direct validation applies only to stable")
     has_profile = validation_profile(policy, channel) is not None
-    if not has_profile and "fuzzing" not in policy:
+    if not has_profile and "fuzzing" not in policy and not direct:
         return
     if __package__:
         from .release_validation import check_run_jobs
@@ -1826,7 +1828,15 @@ def validate_validation_run(
         "jobs",
     )
     try:
-        if has_profile:
+        if direct:
+            checks = [
+                job for job in jobs
+                if job.get("name") == "checks"
+                or str(job.get("name", "")).startswith("checks / ")
+            ]
+            if any(job.get("conclusion") != "skipped" for job in checks):
+                raise ValueError("Direct stable must skip validation checks")
+        elif has_profile:
             check_run_jobs(jobs, channel, cast(str, run["head_sha"]))
         if "fuzzing" in policy:
             if __package__:
@@ -2203,11 +2213,13 @@ def _require_job_steps(job: JSONObject, start: datetime, end: datetime,
         require(step.get("status") == "completed", "Successful job has incomplete execution steps")
         step_start = _execution_timestamp(step.get("started_at"), "step start")
         step_end = _execution_timestamp(step.get("completed_at"), "step completion")
-        # GitHub can timestamp its initial runner setup one second before the
-        # enclosing job. It must still cross the job start in this same attempt.
+        # GitHub can timestamp its initial runner setup before the enclosing
+        # job reports starting. It must still cross the job start in this same
+        # attempt.
         setup_boundary = (step is steps[0] and type(step.get("number")) is int
                           and step["number"] == 1 and step.get("name") == "Set up job"
-                          and 0 < (start - step_start).total_seconds() <= 1
+                          and 0 < (start - step_start).total_seconds()
+                          <= SETUP_STEP_EARLY_START_SECONDS
                           and (boundary is None or boundary <= step_start)
                           and start <= step_end <= end)
         require(start <= step_start <= step_end <= end or setup_boundary,
@@ -3885,31 +3897,44 @@ def validate_manifest(
     ).get("versioning")
     if versioning:
         _validate_manifest_plan(manifest, base_version)
+    plan = manifest.get("version_plan")
+    direct = isinstance(plan, dict) and plan.get("direct") is True
     if final:
         versioning = cast(JSONObject, versioning)
-        require(
-            versioning and versioning.get("promotion") == "final-build",
-            "Final package policy is missing",
-        )
-        parent = manifest.get("derived_from_rc")
-        require(
-            isinstance(parent, dict)
-            and set(parent) == {"tag", "manifest_sha256", "source_sha", "run_id"},
-            "Final manifest needs accepted RC provenance",
-        )
-        parent = cast(JSONObject, parent)
-        require(
-            isinstance(parent["tag"], str)
-            and re.fullmatch(rf"v{re.escape(base_version)}-rc\.[1-9]\d*", parent["tag"])
-            and parent["source_sha"] == cast(str, manifest["source_sha"])
-            and isinstance(parent["manifest_sha256"], str)
-            and re.fullmatch(SHA256_PATTERN, parent["manifest_sha256"]),
-            "Invalid final RC provenance",
-        )
-        require(
-            positive(parent["run_id"], "parent RC run ID") != manifest["run_id"],
-            "Final build must use a new run",
-        )
+        if direct:
+            require(
+                versioning
+                and versioning.get("promotion") in {"promote-bytes", "final-build"},
+                "Final package policy is missing",
+            )
+            require(
+                "derived_from_rc" not in manifest,
+                "Direct stable manifest cannot claim RC provenance",
+            )
+        else:
+            require(
+                versioning and versioning.get("promotion") == "final-build",
+                "Final package policy is missing",
+            )
+            parent = manifest.get("derived_from_rc")
+            require(
+                isinstance(parent, dict)
+                and set(parent) == {"tag", "manifest_sha256", "source_sha", "run_id"},
+                "Final manifest needs accepted RC provenance",
+            )
+            parent = cast(JSONObject, parent)
+            require(
+                isinstance(parent["tag"], str)
+                and re.fullmatch(rf"v{re.escape(base_version)}-rc\.[1-9]\d*", parent["tag"])
+                and parent["source_sha"] == cast(str, manifest["source_sha"])
+                and isinstance(parent["manifest_sha256"], str)
+                and re.fullmatch(SHA256_PATTERN, parent["manifest_sha256"]),
+                "Invalid final RC provenance",
+            )
+            require(
+                positive(parent["run_id"], "parent RC run ID") != manifest["run_id"],
+                "Final build must use a new run",
+            )
     _validate_manifest_assets(manifest)
     return manifest
 

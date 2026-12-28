@@ -122,3 +122,10 @@ def declared_line(repository: str, names) -> str:
     entries = [repository + "#" + str(name) for name in names]
     return "unevaluated: " + str(len(entries)) + (
         " (" + ", ".join(entries) + ")" if entries else "")
+
+
+def bypassed_line(repository: str, names) -> str:
+    """`bypassed: N (repo#leg, …)` - the validation legs a direct stable skipped."""
+    entries = [repository + "#" + str(name) for name in names]
+    return "bypassed: " + str(len(entries)) + (
+        " (" + ", ".join(entries) + ")" if entries else "")

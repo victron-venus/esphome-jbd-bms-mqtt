@@ -50,6 +50,7 @@ def build_runs(condition, checks_result, proven):
     expression = condition.removeprefix("${{").removesuffix("}}").strip()
     expression = expression.replace("!cancelled()", "True")
     expression = expression.replace("needs.prepare.outputs.build", "'true'")
+    expression = expression.replace("needs.prepare.outputs.direct", "'false'")
     expression = expression.replace("needs.checks.result", repr(checks_result))
     expression = expression.replace("needs.proven.outputs.proven", repr(proven))
     expression = expression.replace("&&", " and ").replace("||", " or ")
