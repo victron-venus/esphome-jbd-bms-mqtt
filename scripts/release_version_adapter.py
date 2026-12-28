@@ -44,14 +44,18 @@ def checked_version(root: Path, base: str, channel: str) -> str:
         raise ValueError("Unknown release channel")
     root = root.resolve(strict=True)
     policy = json.loads((root / ".release-policy.json").read_text(encoding="utf-8"))
-    if (
-        channel == "stable"
-        and policy.get("versioning", {}).get("promotion", "promote-bytes")
-        != "final-build"
-    ):
-        raise ValueError("Stable must promote verified RC bytes")
+    promotion = policy.get("versioning", {}).get("promotion", "promote-bytes")
     plan_path = resolve_plan_path(root)
-    if not plan_path.exists():
+    plan_exists = plan_path.exists()
+    raw_plan = None
+    if plan_exists:
+        if plan_path.is_symlink() or not plan_path.is_file():
+            raise ValueError("Release plan must be a regular file")
+        raw_plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    direct = isinstance(raw_plan, dict) and raw_plan.get("direct") is True
+    if channel == "stable" and promotion != "final-build" and not direct:
+        raise ValueError("Stable must promote verified RC bytes")
+    if not plan_exists:
         if channel == "stable":
             raise ValueError(
                 "A frozen release plan is required for a stable final build"
@@ -66,14 +70,12 @@ def checked_version(root: Path, base: str, channel: str) -> str:
                     "The authored version and the requested release disagree"
                 )
         return base
-    if plan_path.is_symlink() or not plan_path.is_file():
-        raise ValueError("Release plan must be a regular file")
     # Developer/CI toolchain selected by the invoking operator via PATH.
     source_sha = subprocess.check_output(  # nosec B603, B607
         ["git", "rev-parse", "HEAD"], cwd=root, text=True
     ).strip()
     plan = version_plan.validate_plan(
-        json.loads(plan_path.read_text(encoding="utf-8")),
+        raw_plan,
         policy=policy,
         source_sha=source_sha,
     )

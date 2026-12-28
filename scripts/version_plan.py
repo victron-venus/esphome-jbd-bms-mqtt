@@ -349,10 +349,13 @@ def create_plan(
     source_sha: str,
     policy: dict[str, object],
     build_number: int | None = None,
+    direct: bool = False,
 ) -> dict[str, object]:  # pylint: disable=too-many-arguments
     """Create a deterministic identity from already allocated release decisions."""
     config = validate_policy(policy)
     version = _identity(base, channel, sequence)
+    require(type(direct) is bool, "Direct stable flag must be a boolean")
+    require(not direct or channel == "stable", "Direct stable requires the stable channel")
     require(
         isinstance(source_sha, str) and SHA.fullmatch(source_sha),
         "Source SHA must be a full lowercase commit SHA",
@@ -378,6 +381,8 @@ def create_plan(
         "policy_sha256": policy_digest(policy),
         "promotion": config["promotion"],
     }
+    if direct:
+        plan["direct"] = True
     for item in config["files"]:
         projected_value(plan, item)
     return plan
@@ -400,15 +405,24 @@ def validate_plan(
         "policy_sha256",
         "promotion",
     }
-    require(
-        set(plan) == keys,
-        f"Unexpected or missing release-plan fields: {sorted(set(plan) ^ keys)}",
-    )
+    if set(plan) == keys:
+        direct = False
+    elif set(plan) == keys | {"direct"} and plan.get("direct") is True:
+        direct = True
+    else:
+        require(
+            False,
+            f"Unexpected or missing release-plan fields: {sorted(set(plan) ^ keys)}",
+        )
     require(
         type(plan["schema_version"]) is int and plan["schema_version"] == 1,
         "Unsupported release-plan schema",
     )
     version = _identity(plan["base_version"], plan["channel"], plan["sequence"])
+    require(
+        not direct or plan["channel"] == "stable",
+        "Direct release plan requires the stable channel",
+    )
     require(
         plan["version"] == version and plan["tag"] == "v" + version,
         "Release version/tag/sequence disagree",

@@ -26,6 +26,8 @@ from urllib.parse import quote
 if __package__:
     from . import release as client
     from . import release_control as rc
+    from . import release_validation
+    from . import unevaluated_legs
     from . import version_plan
     from . import version_state
     from .release_state import (
@@ -39,6 +41,8 @@ if __package__:
 else:
     import release as client
     import release_control as rc
+    import release_validation
+    import unevaluated_legs
     import version_plan
     import version_state
     from release_state import (
@@ -131,6 +135,7 @@ def toolchain_changes(original: object, current: object) -> Iterator[tuple[str, 
 def context(
     gh: rc.GitHub, channel: str, gate: bool = False,
     execution_proof: list[rc.ExecutionJobProof] | None = None,
+    *, direct: bool = False,
 ) -> tuple[dict[str, object], dict[str, object], dict[str, object]]:
     """Reuse the original publisher's execution and source-policy checks."""
     run_id = rc.positive(os.environ.get("GITHUB_RUN_ID"), "run ID")
@@ -154,7 +159,9 @@ def context(
     )
     rc.check_ancestry(gh, cast(str, run["head_sha"]), cast(str, info["default_branch"]))
     if gate:
-        rc.validate_validation_run(gh, run, cast(dict[str, object], snapshot["data"]), channel)
+        rc.validate_validation_run(
+            gh, run, cast(dict[str, object], snapshot["data"]), channel, direct=direct
+        )
     return info, run, snapshot
 
 
@@ -649,9 +656,11 @@ def _validate_scheduled_reuse_run(
     attempt: int,
 ) -> None:
     """Bind retained bytes to the exact completed source run and successful gates."""
+    direct = plan.get("direct") is True
     source_run = cast(dict[str, object], gh.api(f"actions/runs/{source_run_id}"))
     rc.validate_validation_run(
-        gh, source_run, cast(dict[str, object], snapshot["data"]), cast(str, plan["channel"])
+        gh, source_run, cast(dict[str, object], snapshot["data"]),
+        cast(str, plan["channel"]), direct=direct,
     )
     rc.require(source_run.get("id") == source_run_id, "Qualified run ID mismatch")
     rc.validate_run(
@@ -659,7 +668,10 @@ def _validate_scheduled_reuse_run(
         completed=True, gate=False,
     )
     jobs = gh.pages(f"actions/runs/{source_run_id}/attempts/{attempt}/jobs", "jobs")
-    for names in (("Release gate",), ("CI gate", "checks / CI gate")):
+    required = (("Release gate",),) if direct else (
+        ("Release gate",), ("CI gate", "checks / CI gate")
+    )
+    for names in required:
         gates = [job for job in jobs if job.get("name") in names]
         rc.require(
             len(gates) == 1
@@ -833,21 +845,152 @@ def scheduled_reuse(
     return ""
 
 
+MAX_DIFF_COMMITS = 50
+MAX_DIFF_FILES = 100
+DIFF_TEXT_LIMIT = 200
+
+
+def _diff_text(value: object, limit: int = DIFF_TEXT_LIMIT) -> str:
+    """Keep one diff field on one bounded Markdown-safe line."""
+    text = " ".join(str(value or "").split()).replace("`", "'")
+    return text[:limit] + ("..." if len(text) > limit else "")
+
+
+def previous_stable_release(
+    gh: rc.GitHub, current_tag: str,
+) -> str | None:
+    """Return the most recent published stable release tag before this one."""
+    candidates: list[tuple[str, tuple[int, ...], str]] = []
+    for release in gh.pages("releases"):
+        if not isinstance(release, dict):
+            continue
+        tag = release.get("tag_name")
+        if not isinstance(tag, str) or tag == current_tag:
+            continue
+        if release.get("draft") is not False or release.get("prerelease") is not False:
+            continue
+        if not re.fullmatch("v" + rc.VERSION_PATTERN, tag, re.ASCII):
+            continue
+        version = tuple(int(part) for part in tag[1:].split("."))
+        stamp = (
+            release.get("published_at")
+            or release.get("created_at")
+            or release.get("updated_at")
+            or ""
+        )
+        candidates.append((str(stamp), version, tag))
+    if not candidates:
+        return None
+    return max(candidates)[2]
+
+
+def direct_diff(gh: rc.GitHub, source_sha: str, current_tag: str) -> str:
+    """Render the bounded commit and file diff since the previous stable release."""
+    previous = previous_stable_release(gh, current_tag)
+    if previous is None:
+        return "No previous stable release; this is the first stable release."
+    comparison = cast(
+        dict[str, object],
+        gh.api(f"compare/{quote(previous, safe='')}...{quote(source_sha, safe='')}"),
+    )
+    rc.require(isinstance(comparison, dict), "Compare response must be an object")
+    status = comparison.get("status")
+    rc.require(
+        status in {"ahead", "identical"},
+        f"Direct stable requires previous stable {previous} to be an ancestor of {source_sha}",
+    )
+    commits = comparison.get("commits")
+    files = comparison.get("files")
+    if status == "identical":
+        commits = [] if commits is None else commits
+        files = [] if files is None else files
+    rc.require(isinstance(commits, list), "Compare response is missing commits")
+    rc.require(isinstance(files, list), "Compare response is missing files")
+    lines = [f"Diff since previous stable `{previous}`:"]
+    lines.append(f"Commits ({len(commits)}):")
+    if not commits:
+        lines.append("- none")
+    for item in commits[:MAX_DIFF_COMMITS]:
+        if not isinstance(item, dict):
+            continue
+        sha = str(item.get("sha") or "")
+        commit = item.get("commit") if isinstance(item.get("commit"), dict) else {}
+        message = str(commit.get("message") or "").splitlines()
+        lines.append(
+            f"- `{sha[:12]}` {_diff_text(message[0] if message else '')}"
+        )
+    if len(commits) > MAX_DIFF_COMMITS:
+        lines.append(f"- ... and {len(commits) - MAX_DIFF_COMMITS} more commits")
+    lines.append(f"Changed files ({len(files)}):")
+    if not files:
+        lines.append("- none")
+    for item in files[:MAX_DIFF_FILES]:
+        if not isinstance(item, dict):
+            continue
+        filename = _diff_text(item.get("filename") or "")
+        previous_name = item.get("previous_filename")
+        if isinstance(previous_name, str) and previous_name:
+            filename = _diff_text(previous_name) + " -> " + filename
+        status_text = _diff_text(item.get("status") or "changed", 20)
+        additions = item.get("additions")
+        deletions = item.get("deletions")
+        counts = (
+            f" (+{additions}/-{deletions})"
+            if isinstance(additions, int) and isinstance(deletions, int)
+            else ""
+        )
+        lines.append(f"- {status_text} `{filename}`{counts}")
+    if len(files) > MAX_DIFF_FILES:
+        lines.append(f"- ... and {len(files) - MAX_DIFF_FILES} more files")
+    return "\n".join(lines)
+
+
+def direct_summary(version: str, bypassed: str, diff: str) -> str:
+    """The run summary section for a direct stable preparation."""
+    return f"### Direct stable v{version}\n\n{bypassed}\n\n{diff}\n"
+
+
+def write_direct_summary(text: str) -> None:
+    """Append the direct stable summary and print it for the run log."""
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        try:
+            with Path(summary).open("a", encoding="utf-8") as handle:
+                handle.write("\n" + text)
+        except OSError:
+            pass
+    print(text)
+
+
 def candidate_provenance(
     repository: str, channel: str, source_sha: str, run_id: int,
-    parent_tag: str | None,
+    parent_tag: str | None, *, direct: bool = False, bypassed: str = "",
+    diff: str = "",
 ) -> str:
     """Render the exact known publication text before any version reservation."""
-    description = (
-        f"Final build from accepted {parent_tag}; new verified package bytes."
-        if parent_tag
-        else f"{channel} candidate with a version fixed before compilation."
-    )
+    if direct:
+        description = (
+            "Direct stable build; no release candidate, fuzz campaign or validation "
+            "checks were run."
+        )
+    elif parent_tag:
+        description = f"Final build from accepted {parent_tag}; new verified package bytes."
+    else:
+        description = f"{channel} candidate with a version fixed before compilation."
     text = (
         description + f"\n\nSource: `{source_sha}`\n\n"
         f"Validation: https://github.com/{repository}/actions/runs/{run_id}\n\n"
         f"See `{rc.MANIFEST}` for package hashes and version input evidence."
     )
+    if direct:
+        if bypassed:
+            text += (
+                "\n\n" + bypassed + "\n\nDirect stable bypassed the release "
+                "candidate, fuzz campaign and validation checks; the release gate "
+                "recorded the skipped validation legs above."
+            )
+        if diff:
+            text += "\n\n" + diff
     unevaluated = recorded_unevaluated()
     if unevaluated:
         # A release that publishes with a leg no runner was placed on names it in the
@@ -873,6 +1016,11 @@ def recorded_unevaluated() -> str:
 def recorded_source_absences() -> str:
     """The source-run jobs nobody was placed on, as `prepare` exported them."""
     return str(os.environ.get("SOURCE_UNEVALUATED_JOBS") or "").strip()
+
+
+def recorded_bypassed() -> str:
+    """The validation legs the gate recorded as bypassed for a direct stable."""
+    return str(os.environ.get("BYPASSED_LEGS") or "").strip()
 
 
 def record_source_absences(run_id: object, absent: tuple[str, ...]) -> str:
@@ -1039,9 +1187,15 @@ def _stable_base(gh: rc.GitHub, policy: dict[str, object], inputs: dict[str, obj
 
 
 def _base_and_parent(gh: rc.GitHub, policy: dict[str, object], inputs: dict[str, object],
-                     info: dict[str, object], run: dict[str, object], channel: str):
+                     info: dict[str, object], run: dict[str, object], channel: str,
+                     direct: bool = False):
     """Resolve the base version and optional accepted parent for one channel."""
     if channel == "stable":
+        if direct:
+            rc.require_reviewers(gh)
+            return client.resolve_version(
+                policy, cast(str, inputs.get("version", ""))
+            ), None, None
         return _stable_base(gh, policy, inputs, info, run)
     return client.resolve_version(policy, cast(str, inputs.get("version", ""))), None, None
 
@@ -1067,6 +1221,14 @@ def prepare(args: argparse.Namespace) -> dict[str, object]:
     inputs = event_inputs()
     kind = os.environ.get("GITHUB_EVENT_NAME")
     channel = _release_channel(inputs, kind)
+    value = inputs.get("direct", False)
+    if isinstance(value, bool):
+        direct = value
+    else:
+        rc.require(value in {"true", "false"}, "direct must be a boolean")
+        direct = value == "true"
+    rc.require(not direct or channel == "stable", "Direct stable requires the stable channel")
+    rc.require(not direct or not inputs.get("rc_tag"), "Direct stable does not accept an RC tag")
     gh = StateGitHub(args.repo)
     info, run, snapshot = context(gh, channel)
     policy = cast(dict[str, object], snapshot["data"])
@@ -1081,7 +1243,12 @@ def prepare(args: argparse.Namespace) -> dict[str, object]:
     superseded = _superseded_beta(gh, info, run, channel, kind)
     if superseded is not None:
         return superseded
-    base, parent, early = _base_and_parent(gh, policy, inputs, info, run, channel)
+    if direct:
+        base, parent, early = _base_and_parent(
+            gh, policy, inputs, info, run, channel, direct
+        )
+    else:
+        base, parent, early = _base_and_parent(gh, policy, inputs, info, run, channel)
     if early is not None:
         return early
     check_plan_base(Path.cwd(), policy, base)
@@ -1092,16 +1259,25 @@ def prepare(args: argparse.Namespace) -> dict[str, object]:
         return closed
     if channel in {"beta", "rc", "stable"}:
         rc.ensure_absent(gh, f"v{base}")
+    bypassed = ""
+    diff = ""
+    if direct:
+        bypassed = unevaluated_legs.bypassed_line(
+            gh.repo, release_validation.bypassed_legs(policy)
+        )
+        diff = direct_diff(gh, cast(str, run["head_sha"]), f"v{base}")
     if policy.get("release_notes") is not None:
         # Every channel selects the base-version section; do not allocate a
         # sequence or build number merely to discover unpublishable notes.
         # The publisher independently validates the same source again.
+        provenance = candidate_provenance(
+            gh.repo, channel, cast(str, run["head_sha"]), cast(int, run["id"]),
+            cast(str, parent["tag"]) if parent else None,
+            **({"direct": True, "bypassed": bypassed, "diff": diff} if direct else {}),
+        )
         rc.release_notes(
             gh, f"v{base}", cast(str, run["head_sha"]),
-            candidate_provenance(
-                gh.repo, channel, cast(str, run["head_sha"]), cast(int, run["id"]),
-                cast(str, parent["tag"]) if parent else None,
-            ) + create_marker(gh.repo, run, "0" * 64, "0" * 64),
+            provenance + create_marker(gh.repo, run, "0" * 64, "0" * 64),
         )
     plan = reserve_plan(
         gh,
@@ -1113,13 +1289,18 @@ def prepare(args: argparse.Namespace) -> dict[str, object]:
         cast(int, run["run_attempt"]),
         datetime.now(timezone.utc),
         parent,
+        **({"direct": True} if direct else {}),
     )
     PLAN.write_bytes(rc.json_bytes(plan))
+    if direct:
+        write_direct_summary(direct_summary(base, bypassed, diff))
     return {
         "channel": channel,
         "version": base,
         "build": "true",
         "plan_artifact": f"release-plan-{run['id']}-{run['run_attempt']}",
+        "direct": "true" if direct else "false",
+        "bypassed": bypassed,
     }
 
 
@@ -1180,6 +1361,9 @@ def _stable_publish_parent(gh: rc.GitHub, plan: dict[str, object], channel: str,
                           info: dict[str, object], run: dict[str, object]):
     """Require an accepted final-build RC for a stable publication."""
     if channel != "stable":
+        return None, None
+    if plan.get("direct") is True:
+        rc.require_reviewers(gh)
         return None, None
     rc.require(
         plan["promotion"] == "final-build",
@@ -1308,11 +1492,26 @@ def publish_versioned(args: argparse.Namespace) -> dict[str, object]:
     """Publish a fixed tag only after source, receipts and optional final acceptance pass."""
     plan = version_plan.validate_plan(json.loads(PLAN.read_text(encoding="utf-8")))
     channel = cast(str, plan["channel"])
+    direct = plan.get("direct") is True
     gh = StateGitHub(args.repo)
     execution_proof: list[rc.ExecutionJobProof] = []
-    info, run, snapshot = context(gh, channel, gate=True, execution_proof=execution_proof)
+    info, run, snapshot = context(
+        gh, channel, gate=True, execution_proof=execution_proof, direct=direct
+    )
     policy = cast(dict[str, object], snapshot["data"])
     version_plan.validate_plan(plan, policy, cast(str, run["head_sha"]))
+    bypassed = ""
+    diff = ""
+    if direct:
+        bypassed = recorded_bypassed()
+        expected_bypassed = unevaluated_legs.bypassed_line(
+            gh.repo, release_validation.bypassed_legs(policy)
+        )
+        rc.require(
+            bypassed == expected_bypassed,
+            "Direct stable bypassed-leg record differs from policy",
+        )
+        diff = direct_diff(gh, cast(str, plan["source_sha"]), cast(str, plan["tag"]))
     parent, candidate, superseded = _reserve_publish(gh, plan, channel, info, run)
     if superseded:
         return superseded
@@ -1336,14 +1535,18 @@ def publish_versioned(args: argparse.Namespace) -> dict[str, object]:
         reused = _scheduled_reuse_result(gh, info, run, snapshot, plan, channel)
         if reused is not None:
             return reused
+        provenance = candidate_provenance(
+            gh.repo, channel, cast(str, plan["source_sha"]), cast(int, run["id"]),
+            cast(str, parent["tag"]) if parent else None,
+            **({"direct": True, "bypassed": bypassed, "diff": diff} if direct else {}),
+        )
         body = rc.release_notes(
             gh,
             cast(str, plan["tag"]),
             cast(str, plan["source_sha"]),
-            candidate_provenance(
-                gh.repo, channel, cast(str, plan["source_sha"]), cast(int, run["id"]),
-                cast(str, parent["tag"]) if parent else None,
-            ) + create_marker(gh.repo, run, version_plan.plan_digest(plan), secrets.token_hex(32)),
+            provenance + create_marker(
+                gh.repo, run, version_plan.plan_digest(plan), secrets.token_hex(32)
+            ),
         )
         rc.EVIDENCE.parent.mkdir(parents=True, exist_ok=True)
         rc.EVIDENCE.write_bytes(content)

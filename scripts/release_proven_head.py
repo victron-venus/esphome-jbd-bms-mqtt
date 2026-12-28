@@ -266,6 +266,7 @@ STARVED_CHECKS = ("abandoned", "cancelled", "timed_out")
 CHECKS_TOLERATED = " || ".join(
     ["needs.checks.result == 'success'"]
     + [f"needs.checks.result == '{result}'" for result in STARVED_CHECKS]
+    + ["(needs.checks.result == 'skipped' && needs.prepare.outputs.direct == 'true')"]
 )
 BUILD_CONDITION = (
     "${{ !cancelled() && needs.prepare.outputs.build == 'true' && ("
@@ -274,11 +275,14 @@ BUILD_CONDITION = (
 )
 PROOF_BLOCK = (
     "if results['checks']['result'] == 'skipped':\n"
-    "    proof = results['proven']\n"
-    "    if proof.get('result') != 'success' or proof.get('outputs', {}).get('proven') != 'true':\n"
-    "        raise SystemExit('Release blocked: no proof covers this tree')\n"
-    "    expected['checks'] = 'skipped'\n"
-    "    print('Release gate: ' + str(proof.get('outputs', {}).get('reason')))\n"
+    "    if os.environ.get('DIRECT') == 'true':\n"
+    "        expected['checks'] = 'skipped'\n"
+    "    else:\n"
+    "        proof = results['proven']\n"
+    "        if proof.get('result') != 'success' or proof.get('outputs', {}).get('proven') != 'true':\n"
+    "            raise SystemExit('Release blocked: no proof covers this tree')\n"
+    "        expected['checks'] = 'skipped'\n"
+    "        print('Release gate: ' + str(proof.get('outputs', {}).get('reason')))\n"
 )
 
 

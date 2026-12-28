@@ -459,6 +459,85 @@ class ReleaseValidationTests(unittest.TestCase):
         self.assertIn("scripts/unevaluated_legs.py", shipped)
         self.assertIn("scripts/release_validation.py", shipped)
 
+    def test_direct_stable_bypassed_legs_name_the_skipped_validation_matrix(self):
+        config = {
+            **policy(),
+            "runner_ladder": {
+                "toolkit_ref": "a" * 40,
+                "suite": "python3 -m unittest",
+            },
+            "coverage": {
+                "toolkit_ref": "a" * 40,
+                "reports": [{
+                    "name": "unit",
+                    "workflow": "ci.yml",
+                    "job": "test",
+                    "path": "coverage.xml",
+                    "format": "cobertura",
+                    "required": True,
+                }],
+            },
+        }
+        self.assertEqual(
+            validation.bypassed_legs(config),
+            (
+                "checks/scope",
+                "checks/attribution",
+                "checks/agent-config",
+                "checks/check-0",
+                "checks/check-1",
+                "checks/check-2",
+                "checks/suite",
+                "checks/workflow-contracts",
+                "checks/release-contracts",
+                "checks/coverage-unit",
+            ),
+        )
+        self.assertNotIn("checks/beta-check-0", validation.bypassed_legs(config))
+        self.assertNotIn("checks/gate", validation.bypassed_legs(config))
+        with self.assertRaisesRegex(ValueError, "only for stable"):
+            validation.bypassed_legs(config, "rc")
+
+    def test_direct_stable_validation_skips_profile_but_still_checks_fuzz(self):
+        config = {
+            **policy(),
+            "fuzzing": {"toolkit_ref": "a" * 40},
+        }
+        run = {"id": 7, "run_attempt": 1, "head_sha": "a" * 40}
+
+        class Jobs:
+            def __init__(self, jobs):
+                self.jobs = jobs
+
+            def pages(self, path, field=None):
+                self.assert_path = path
+                return self.jobs
+
+        rc.validate_validation_run(
+            Jobs([{"name": "fuzz / RC fuzzing", "conclusion": "skipped"}]),
+            run, config, "stable", direct=True,
+        )
+        with self.assertRaisesRegex(rc.ReleaseError, "Fuzzing must not run outside RC"):
+            rc.validate_validation_run(
+                Jobs([{"name": "fuzz / RC fuzzing", "conclusion": "success"}]),
+                run, config, "stable", direct=True,
+            )
+        with self.assertRaisesRegex(rc.ReleaseError, "must skip validation checks"):
+            rc.validate_validation_run(
+                Jobs([
+                    {"name": "checks / CI gate", "conclusion": "success"},
+                    {"name": "fuzz / RC fuzzing", "conclusion": "skipped"},
+                ]),
+                run, config, "stable", direct=True,
+            )
+        with self.assertRaisesRegex(rc.ReleaseError, "exactly one channel profile"):
+            rc.validate_validation_run(
+                Jobs([{"name": "fuzz / RC fuzzing", "conclusion": "skipped"}]),
+                run, config, "stable",
+            )
+        with self.assertRaisesRegex(rc.ReleaseError, "only to stable"):
+            rc.validate_validation_run(Jobs([]), run, config, "rc", direct=True)
+
     def test_legacy_policy_does_not_require_new_run_api_calls(self):
         with patch.object(rc.GitHub, "pages") as pages:
             rc.validate_validation_run(rc.GitHub("owner/repo"), {}, {}, "rc")

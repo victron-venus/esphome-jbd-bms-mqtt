@@ -31,6 +31,11 @@ run-name: "Release ${{ inputs.channel || github.event_name }} \xB7 ${{ github.sh
         type: string
         description: Optional exact default-branch SHA; the local CLI fills this to detect ref movement
         required: false
+      direct:
+        type: boolean
+        description: 'For stable only: build and publish stable directly, bypassing RC and validation checks'
+        default: false
+        required: false
 permissions:
   contents: read
 concurrency:
@@ -77,6 +82,8 @@ jobs:
       status: ${{ steps.metadata.outputs.status }}
       plan_artifact: ${{ steps.metadata.outputs.plan_artifact }}
       source_unevaluated: ${{ steps.metadata.outputs.source_unevaluated }}
+      direct: ${{ steps.metadata.outputs.direct }}
+      bypassed: ${{ steps.metadata.outputs.bypassed }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
@@ -160,7 +167,7 @@ jobs:
     needs:
       - prepare
       - proven
-    if: ${{ !cancelled() && ((needs.prepare.result == 'success' && (needs.prepare.outputs.build == 'true' || needs.prepare.outputs.status == 'version-required' || github.event_name == 'push') && needs.proven.result == 'success' && needs.proven.outputs.proven != 'true') || (needs.prepare.result == 'failure' && github.repository == 'victron-venus/esphome-jbd-bms-mqtt' && github.ref == 'refs/heads/main')) }}
+    if: ${{ !cancelled() && needs.prepare.outputs.direct != 'true' && ((needs.prepare.result == 'success' && (needs.prepare.outputs.build == 'true' || needs.prepare.outputs.status == 'version-required' || github.event_name == 'push') && needs.proven.result == 'success' && needs.proven.outputs.proven != 'true') || (needs.prepare.result == 'failure' && github.repository == 'victron-venus/esphome-jbd-bms-mqtt' && github.ref == 'refs/heads/main')) }}
     uses: ./.github/workflows/quality-gate.yml
     with:
       force-full: true
@@ -203,14 +210,19 @@ jobs:
         env:
           RESULTS: ${{ toJSON(needs) }}
           GH_TOKEN: ${{ github.token }}
+          DIRECT: ${{ needs.prepare.outputs.direct }}
+          BYPASSED_LEGS: ${{ needs.prepare.outputs.bypassed }}
           FUZZ_REQUIRED: ${{ github.event.repository.private == false && github.event_name == 'workflow_dispatch' && github.event.inputs.channel == 'rc' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
         run: |
           python3 - <<'PY'
           import json, os, urllib.error, urllib.request
           results = json.loads(os.environ['RESULTS'])
+          direct = os.environ.get('DIRECT') == 'true'
           expected = dict.fromkeys(('prepare', 'checks', 'build', 'proven'), 'success')
           if results.get('prepare', {}).get('outputs', {}).get('status') == 'version-required':
               expected['build'] = 'skipped'
+          if direct:
+              expected['checks'] = 'skipped'
           absent = []
 
 
@@ -275,17 +287,20 @@ jobs:
           if set(results) != set(expected):
               raise SystemExit('Release job inventory differs')
           if results['checks']['result'] == 'skipped':
-              proof = results['proven']
-              if proof.get('result') != 'success' or proof.get('outputs', {}).get('proven') != 'true':
-                  raise SystemExit('Release blocked: no proof covers this tree')
-              expected['checks'] = 'skipped'
-              print('Release gate: ' + str(proof.get('outputs', {}).get('reason')))
+              if os.environ.get('DIRECT') == 'true':
+                  expected['checks'] = 'skipped'
+              else:
+                  proof = results['proven']
+                  if proof.get('result') != 'success' or proof.get('outputs', {}).get('proven') != 'true':
+                      raise SystemExit('Release blocked: no proof covers this tree')
+                  expected['checks'] = 'skipped'
+                  print('Release gate: ' + str(proof.get('outputs', {}).get('reason')))
           failed = {}
           for name, result in expected.items():
               actual = results.get(name, {}).get('result')
               if actual == result:
                   continue
-              if name == 'checks' and actual in ('cancelled', 'abandoned', 'timed_out'):
+              if name == 'checks' and not direct and actual in ('cancelled', 'abandoned', 'timed_out'):
                   why = explained_by_its_aggregate()
                   if not why:
                       continue
@@ -295,11 +310,18 @@ jobs:
           line = 'unevaluated: ' + str(len(absent)) + (
               ' (' + ', '.join(os.environ.get('GITHUB_REPOSITORY', '') + '#' + name
                                for name in absent) + ')' if absent else '')
+          bypassed = ''
+          if direct:
+              bypassed = os.environ.get('BYPASSED_LEGS', '').strip()
+              if not bypassed.startswith('bypassed: '):
+                  raise SystemExit('Release blocked: direct stable requires the bypassed-leg record')
           summary = os.environ.get('GITHUB_STEP_SUMMARY')
           if summary:
               try:
                   with open(summary, 'a', encoding='utf-8') as handle:
                       handle.write('\n' + line + '\n')
+                      if bypassed:
+                          handle.write('\n' + bypassed + '\n')
               except OSError:
                   pass
           output = os.environ.get('GITHUB_OUTPUT')
@@ -307,9 +329,12 @@ jobs:
               try:
                   with open(output, 'a', encoding='utf-8') as handle:
                       handle.write('unevaluated=' + line + '\n')
+                      handle.write('bypassed=' + bypassed + '\n')
               except OSError:
                   pass
           print(line)
+          if bypassed:
+              print(bypassed)
           if failed:
               raise SystemExit(f'Release blocked: {failed}')
           PY
@@ -317,10 +342,13 @@ jobs:
         id: unevaluated
         env:
           LEGS: ${{ needs.checks.outputs.unevaluated || steps.profile.outputs.unevaluated }}
+          BYPASSED: ${{ steps.profile.outputs.bypassed }}
         run: |
           printf 'unevaluated=%s\n' "$LEGS" >> "$GITHUB_OUTPUT"
+          printf 'bypassed=%s\n' "$BYPASSED" >> "$GITHUB_OUTPUT"
     outputs:
       unevaluated: ${{ steps.unevaluated.outputs.unevaluated }}
+      bypassed: ${{ steps.unevaluated.outputs.bypassed }}
   candidate:
     needs:
       - prepare
@@ -376,6 +404,7 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
           UNELEVALUATED_LEGS: ${{ needs.gate.outputs.unevaluated }}
           SOURCE_UNEVALUATED_JOBS: ${{ needs.prepare.outputs.source_unevaluated }}
+          BYPASSED_LEGS: ${{ needs.gate.outputs.bypassed }}
         run: python3 scripts/release_versioned.py publish --repo "$GITHUB_REPOSITORY" --assets .release-assets
       - name: Store immutable promotion evidence
         if: ${{ steps.publication.outputs.status != 'superseded' && steps.publication.outputs.status != 'reused' }}
@@ -481,6 +510,7 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
           UNELEVALUATED_LEGS: ${{ needs.gate.outputs.unevaluated }}
           SOURCE_UNEVALUATED_JOBS: ${{ needs.prepare.outputs.source_unevaluated }}
+          BYPASSED_LEGS: ${{ needs.gate.outputs.bypassed }}
         run: python3 scripts/release_versioned.py publish --repo "$GITHUB_REPOSITORY" --assets .release-assets
       - name: Store immutable promotion evidence
         if: ${{ steps.publication.outputs.status != 'superseded' && steps.publication.outputs.status != 'reused' }}
@@ -495,9 +525,9 @@ jobs:
   fuzz:
     needs: prepare
     if: ${{ needs.prepare.outputs.build == 'true' && github.event.repository.private == false && github.event_name == 'workflow_dispatch' && github.event.inputs.channel == 'rc' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
-    uses: victron-venus/venus-os-ci-toolkit/.github/workflows/fuzz.yml@4b3bddac920c8dba040c330ac1e5488b27b26110 # main
+    uses: victron-venus/venus-os-ci-toolkit/.github/workflows/fuzz.yml@6b70855d05f0fc2d731cdc3fd4ee04c05bc4ca3b # main
     with:
-      toolkit-ref: 4b3bddac920c8dba040c330ac1e5488b27b26110
+      toolkit-ref: 6b70855d05f0fc2d731cdc3fd4ee04c05bc4ca3b
       release-plan-artifact: ${{ needs.prepare.outputs.plan_artifact }}
     permissions:
       contents: read

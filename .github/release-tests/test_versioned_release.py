@@ -77,14 +77,20 @@ class LedgerGitHub(legacy_tests.FakeGitHub):  # pylint: disable=too-many-instanc
         self.evidence_by_run = {}
         self.evidence_archives = {}
         self.jobs_by_run = {}
+        self.compare = None
+        self.compare_paths = []
 
     def create_release_once(self, body):
         """The in-memory API models the normal successful create response."""
         return self.api("releases", "POST", body)
 
     def api(self, path, method="GET", body=None):
+        rc.GitHub._check_request(path, method, body, "json")
         if path.startswith("compare/"):
+            self.compare_paths.append(path)
             source = path.removeprefix("compare/").split("...", 1)[0]
+            if self.compare is not None and source.startswith("v"):
+                return copy.deepcopy(self.compare)
             return {"status": "ahead", "merge_base_commit": {"sha": source}}
         if path == state.REF_PATH:
             if not self.branch:
@@ -711,13 +717,15 @@ class LifecycleTests(unittest.TestCase):  # pylint: disable=too-many-public-meth
             item.start()
             self.addCleanup(item.stop)
 
-    def start_run(self, channel, run_id, rc_tag=None):
+    def start_run(self, channel, run_id, rc_tag=None, direct=False):
         """Model an isolated fresh checkout and one manual workflow request."""
         self.gh.runs[run_id] = legacy_tests.run(run_id, completed=False)
         os.environ["GITHUB_RUN_ID"] = str(run_id)
         inputs = {"channel": channel, "expected_sha": SHA}
         if rc_tag:
             inputs["rc_tag"] = rc_tag
+        if direct:
+            inputs["direct"] = True
         Path(os.environ["GITHUB_EVENT_PATH"]).write_text(
             json.dumps({"inputs": inputs}), encoding="utf-8"
         )
@@ -792,11 +800,17 @@ class LifecycleTests(unittest.TestCase):  # pylint: disable=too-many-public-meth
         )
         return plan
 
-    def release_run(self, channel, run_id, rc_tag=None):
-        self.start_run(channel, run_id, rc_tag)
-        lifecycle.prepare(self.args)
+    def release_run(self, channel, run_id, rc_tag=None, direct=False, bypassed=None):
+        self.start_run(channel, run_id, rc_tag, direct=direct)
+        prepared = lifecycle.prepare(self.args)
         plan = self.build_current()
-        result = lifecycle.publish_versioned(self.args)
+        if direct and bypassed is None:
+            bypassed = prepared["bypassed"]
+        if bypassed is not None:
+            with patch.dict(os.environ, {"BYPASSED_LEGS": bypassed}):
+                result = lifecycle.publish_versioned(self.args)
+        else:
+            result = lifecycle.publish_versioned(self.args)
         raw = rc.EVIDENCE.read_bytes()
         self.gh.save_completed_evidence(raw)
         return result, plan, json.loads(raw)
@@ -1444,6 +1458,275 @@ class LifecycleTests(unittest.TestCase):  # pylint: disable=too-many-public-meth
         with self.assertRaisesRegex(rc.ReleaseError, "Release already exists"):
             lifecycle.prepare(self.args)
         self.assertEqual(self.gh.ledger_writes, [])
+
+    def configure_promotion(self, profile):
+        self.policy = policy(profile)
+        self.gh.source_policies[SHA] = self.policy
+        Path(rc.POLICY).write_bytes(rc.json_bytes(self.policy))
+
+    def add_previous_stable(self, tag="v1.2.2", stamp="2026-09-01T00:00:00Z"):
+        self.gh.releases[500] = {
+            "id": 500,
+            "tag_name": tag,
+            "target_commitish": "b" * 40,
+            "draft": False,
+            "prerelease": False,
+            "published_at": stamp,
+        }
+
+    def set_direct_compare(self, status="ahead"):
+        self.gh.compare = {
+            "status": status,
+            "merge_base_commit": {"sha": "b" * 40},
+            "commits": [{
+                "sha": "c" * 40,
+                "commit": {"message": "fix: trivial change\n\nbody"},
+            }],
+            "files": [{
+                "filename": "README.md",
+                "status": "modified",
+                "additions": 2,
+                "deletions": 1,
+            }],
+        }
+
+    def test_direct_stable_prepare_requires_stable_channel_and_no_rc_tag(self):
+        self.start_run("rc", 100, direct=True)
+        with self.assertRaisesRegex(rc.ReleaseError, "Direct stable requires the stable channel"):
+            lifecycle.prepare(self.args)
+        self.assertEqual(self.gh.ledger_writes, [])
+        self.start_run("stable", 100, rc_tag=legacy_tests.RC_TAG, direct=True)
+        with self.assertRaisesRegex(rc.ReleaseError, "does not accept an RC tag"):
+            lifecycle.prepare(self.args)
+        self.assertEqual(self.gh.ledger_writes, [])
+        self.start_run("stable", 100)
+        Path(os.environ["GITHUB_EVENT_PATH"]).write_text(
+            json.dumps({"inputs": {"channel": "stable", "expected_sha": SHA, "direct": "maybe"}})
+        )
+        with self.assertRaisesRegex(rc.ReleaseError, "direct must be a boolean"):
+            lifecycle.prepare(self.args)
+        self.assertEqual(self.gh.ledger_writes, [])
+
+    def test_direct_stable_prepare_records_plan_bypass_and_summary(self):
+        summary = self.root / "summary.md"
+        self.start_run("stable", 100, direct=True)
+        with patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}):
+            prepared = lifecycle.prepare(self.args)
+        expected = (
+            f"bypassed: 5 ({REPO}#checks/scope, {REPO}#checks/attribution, "
+            f"{REPO}#checks/agent-config, {REPO}#checks/check-0, "
+            f"{REPO}#checks/release-contracts)"
+        )
+        self.assertEqual(prepared["build"], "true")
+        self.assertEqual(prepared["direct"], "true")
+        self.assertEqual(prepared["bypassed"], expected)
+        plan = json.loads(lifecycle.PLAN.read_text(encoding="utf-8"))
+        self.assertIs(plan["direct"], True)
+        self.assertEqual(plan["channel"], "stable")
+        self.assertEqual(plan["tag"], "v1.2.3")
+        self.assertEqual(plan["promotion"], "final-build")
+        self.assertEqual(plan["source_sha"], SHA)
+        self.assertIsNone(self.gh.ledger["plans"]["100"]["parent"])
+        text = summary.read_text(encoding="utf-8")
+        self.assertIn("### Direct stable v1.2.3", text)
+        self.assertIn(expected, text)
+        self.assertIn("No previous stable release", text)
+
+    def test_direct_stable_prepare_reports_diff_since_previous_stable(self):
+        self.add_previous_stable()
+        self.set_direct_compare()
+        summary = self.root / "summary.md"
+        self.start_run("stable", 100, direct=True)
+        with patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}):
+            lifecycle.prepare(self.args)
+        self.assertEqual(self.gh.compare_paths.count(f"compare/v1.2.2...{SHA}"), 1)
+        text = summary.read_text(encoding="utf-8")
+        self.assertIn("Diff since previous stable `v1.2.2`", text)
+        self.assertIn("`cccccccccccc` fix: trivial change", text)
+        self.assertIn("modified `README.md` (+2/-1)", text)
+
+    def test_direct_stable_compare_route_passes_request_validation(self):
+        path = f"compare/v1.2.2...{SHA}"
+        rc.GitHub._check_request(path, "GET", None, "json")
+        self.gh.api(path)
+        with self.assertRaisesRegex(rc.ReleaseError, "Unsupported API endpoint"):
+            rc.GitHub._check_request(f"compare/v1.2.2-rc.1...{SHA}", "GET", None, "json")
+
+    def test_direct_stable_prepare_refuses_diverged_previous_stable(self):
+        self.add_previous_stable()
+        self.set_direct_compare(status="diverged")
+        self.start_run("stable", 100, direct=True)
+        with self.assertRaisesRegex(rc.ReleaseError, "ancestor"):
+            lifecycle.prepare(self.args)
+        self.assertEqual(self.gh.ledger_writes, [])
+        self.assertFalse(lifecycle.PLAN.exists())
+
+    def test_direct_stable_prepare_requires_release_environment(self):
+        self.gh.environment = {"name": "production"}
+        self.start_run("stable", 100, direct=True)
+        with self.assertRaisesRegex(rc.ReleaseError, "environment is missing"):
+            lifecycle.prepare(self.args)
+        self.assertEqual(self.gh.ledger_writes, [])
+        self.assertFalse(lifecycle.PLAN.exists())
+
+    def test_prepare_accepts_pre_direct_runtime_signatures(self):
+        self.start_run("beta", 100)
+        self.policy["release_notes"] = "CHANGELOG.md"
+        self.gh.source_policies[SHA] = self.policy
+        Path(rc.POLICY).write_bytes(rc.json_bytes(self.policy))
+        seen = {}
+
+        def old_base(gh, policy, inputs, info, run, channel):
+            seen["base"] = channel
+            return "1.2.3", None, None
+
+        def old_reserve(gh, policy, base, channel, source_sha, run_id, attempt, now, parent=None):
+            seen["reserve"] = (base, channel, parent)
+            return versions.create_plan(base, channel, 1, source_sha, policy, 51)
+
+        def old_provenance(repository, channel, source_sha, run_id, parent_tag):
+            seen["provenance"] = (repository, channel, parent_tag)
+            return "old provenance"
+
+        with (
+            patch.object(lifecycle, "_base_and_parent", side_effect=old_base),
+            patch.object(lifecycle, "reserve_plan", side_effect=old_reserve),
+            patch.object(lifecycle, "candidate_provenance", side_effect=old_provenance),
+            patch.object(lifecycle.rc, "release_notes", return_value="") as notes,
+        ):
+            result = lifecycle.prepare(self.args)
+        self.assertEqual(result["channel"], "beta")
+        self.assertEqual(result["direct"], "false")
+        self.assertEqual(result["bypassed"], "")
+        self.assertEqual(seen["base"], "beta")
+        self.assertEqual(seen["reserve"], ("1.2.3", "beta", None))
+        self.assertEqual(seen["provenance"], (REPO, "beta", None))
+        notes.assert_called_once()
+
+    def test_direct_stable_prepare_retry_preserves_plan(self):
+        self.start_run("stable", 100, direct=True)
+        first = lifecycle.prepare(self.args)
+        plan = lifecycle.PLAN.read_bytes()
+        ledger = copy.deepcopy(self.gh.ledger)
+        second = lifecycle.prepare(self.args)
+        self.assertEqual(first["direct"], "true")
+        self.assertEqual(second["direct"], "true")
+        self.assertEqual(lifecycle.PLAN.read_bytes(), plan)
+        self.assertEqual(self.gh.ledger, ledger)
+        self.assertEqual(len(self.gh.ledger_writes), 1)
+
+    def test_direct_stable_publish_promotes_bytes_policy_with_bypass_and_diff(self):
+        self.configure_promotion("promote-bytes")
+        self.add_previous_stable()
+        self.set_direct_compare()
+        self.start_run("stable", 100, direct=True)
+        prepared = lifecycle.prepare(self.args)
+        plan = self.build_current()
+        with patch.dict(os.environ, {"BYPASSED_LEGS": prepared["bypassed"]}):
+            result = lifecycle.publish_versioned(self.args)
+        raw = rc.EVIDENCE.read_bytes()
+        self.gh.save_completed_evidence(raw)
+        manifest = json.loads(raw)
+        self.assertEqual(result["status"], "published")
+        self.assertEqual(result["tag"], "v1.2.3")
+        self.assertEqual(manifest["channel"], "stable")
+        self.assertIs(manifest["version_plan"]["direct"], True)
+        self.assertEqual(manifest["version_plan"]["promotion"], "promote-bytes")
+        self.assertNotIn("derived_from_rc", manifest)
+        self.assertEqual(manifest["source_sha"], SHA)
+        rc.validate_manifest(raw, REPO, "v1.2.3", allow_final=True)
+        with self.assertRaisesRegex(rc.ReleaseError, "Only release candidates"):
+            rc.validate_manifest(raw, REPO, "v1.2.3")
+        bad = {**manifest, "derived_from_rc": {"tag": "v1.2.3-rc.1"}}
+        with self.assertRaisesRegex(rc.ReleaseError, "cannot claim RC provenance"):
+            rc.validate_manifest(rc.json_bytes(bad), REPO, "v1.2.3", allow_final=True)
+        published = next(
+            item for item in self.gh.releases.values() if item["tag_name"] == "v1.2.3"
+        )
+        self.assertFalse(published["prerelease"])
+        self.assertFalse(published["draft"])
+        self.assertEqual(published["make_latest"], "true")
+        body = published["body"]
+        self.assertIn(prepared["bypassed"], body)
+        self.assertIn("Direct stable bypassed the release candidate", body)
+        self.assertIn("Diff since previous stable `v1.2.2`", body)
+        self.assertIn("`cccccccccccc` fix: trivial change", body)
+        self.assertIn("modified `README.md` (+2/-1)", body)
+        self.assertEqual(self.gh.ledger["publication_floor"], plan["build_number"])
+        self.assertEqual(self.gh.compare_paths.count(f"compare/v1.2.2...{SHA}"), 2)
+
+    def test_direct_stable_publish_final_build_policy_has_no_rc_parent(self):
+        self.start_run("stable", 100, direct=True)
+        prepared = lifecycle.prepare(self.args)
+        self.build_current()
+        with patch.dict(os.environ, {"BYPASSED_LEGS": prepared["bypassed"]}):
+            result = lifecycle.publish_versioned(self.args)
+        raw = rc.EVIDENCE.read_bytes()
+        manifest = json.loads(raw)
+        self.assertEqual(result["status"], "published")
+        self.assertEqual(manifest["version_plan"]["promotion"], "final-build")
+        self.assertIs(manifest["version_plan"]["direct"], True)
+        self.assertNotIn("derived_from_rc", manifest)
+        rc.validate_manifest(raw, REPO, "v1.2.3", allow_final=True)
+
+    def test_direct_stable_publish_requires_gate_bypassed_record(self):
+        self.start_run("stable", 100, direct=True)
+        lifecycle.prepare(self.args)
+        self.build_current()
+        writes = copy.deepcopy(self.gh.writes)
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("BYPASSED_LEGS", None)
+            with self.assertRaisesRegex(rc.ReleaseError, "bypassed-leg record"):
+                lifecycle.publish_versioned(self.args)
+        with patch.dict(os.environ, {"BYPASSED_LEGS": "bypassed: 1 (x#y)"}):
+            with self.assertRaisesRegex(rc.ReleaseError, "differs from policy"):
+                lifecycle.publish_versioned(self.args)
+        self.assertEqual(self.gh.writes, writes)
+
+    def test_direct_stable_publish_rejects_checks_not_skipped(self):
+        self.start_run("stable", 100, direct=True)
+        prepared = lifecycle.prepare(self.args)
+        self.build_current()
+        writes = copy.deepcopy(self.gh.writes)
+        for conclusion in ("success", "failure"):
+            with self.subTest(conclusion=conclusion):
+                self.gh.jobs = [
+                    job for job in self.gh.jobs
+                    if not str(job.get("name", "")).startswith("checks")
+                ]
+                self.gh.jobs.append({
+                    "name": "checks / CI gate",
+                    "head_sha": SHA,
+                    "status": "completed",
+                    "conclusion": conclusion,
+                })
+                with patch.dict(os.environ, {"BYPASSED_LEGS": prepared["bypassed"]}):
+                    with self.assertRaisesRegex(rc.ReleaseError, "must skip validation checks"):
+                        lifecycle.publish_versioned(self.args)
+                self.assertEqual(self.gh.writes, writes)
+
+    def test_direct_stable_publish_with_release_notes_includes_bypass_and_diff(self):
+        self.add_previous_stable()
+        self.set_direct_compare()
+        self.configure_source_notes(
+            "## [1.2.3]\n### Upgrade\nNo migration is required.\n"
+            "### Security\nKeep TLS verification enabled.\n"
+        )
+        self.start_run("stable", 100, direct=True)
+        prepared = lifecycle.prepare(self.args)
+        self.build_current()
+        with patch.dict(os.environ, {"BYPASSED_LEGS": prepared["bypassed"]}):
+            lifecycle.publish_versioned(self.args)
+        published = next(
+            item for item in self.gh.releases.values() if item["tag_name"] == "v1.2.3"
+        )
+        body = published["body"]
+        self.assertTrue(body.startswith("## Changes in 1.2.3"))
+        self.assertIn(prepared["bypassed"], body)
+        self.assertIn("Direct stable bypassed the release candidate", body)
+        self.assertIn("Diff since previous stable `v1.2.2`", body)
+        self.assertIn("`cccccccccccc` fix: trivial change", body)
+        self.assertIn("modified `README.md` (+2/-1)", body)
 
     def configure_source_notes(self, text):
         """Serve real source-bound changelog bytes through the publication parser."""

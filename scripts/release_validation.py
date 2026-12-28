@@ -94,6 +94,24 @@ def expected_results(policy: dict[str, Any], channel: str) -> dict[str, str]:
     return results
 
 
+def bypassed_legs(policy: dict[str, Any], channel: str = "stable") -> tuple[str, ...]:
+    """Name the validation legs a direct stable skips, as the checks call records them."""
+    if channel != "stable":
+        raise ValueError("Direct stable bypasses validation only for stable")
+    names = ["scope", "attribution", "agent-config"]
+    for index, _ in enumerate(policy.get("validation_workflows", [])):
+        names.append(f"check-{index}")
+    if policy.get("runner_ladder") is not None:
+        names.append("suite")
+    if policy.get("single_entry_ci"):
+        names.append("workflow-contracts")
+    if policy.get("mode", "release") == "release":
+        names.append("release-contracts")
+    for report in policy.get("coverage", {}).get("reports", []):
+        names.append("coverage-" + report["name"])
+    return tuple("checks/" + name for name in names)
+
+
 def evidence():
     """The reader of this run's jobs, imported only where a gate reads them.
 

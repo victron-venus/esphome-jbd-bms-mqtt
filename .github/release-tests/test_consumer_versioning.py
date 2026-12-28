@@ -189,6 +189,11 @@ class ConsumerVersioningTests(unittest.TestCase):
         )
         self.assertFalse((self.root / ".release-plan.json").exists())
 
+    def test_existing_null_plan_is_rejected(self):
+        (self.root / ".release-plan.json").write_text("null\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Release plan must be an object"):
+            release_version_adapter.checked_version(self.root, "1.2.3", "beta")
+
     def test_single_source_tree_proves_its_base_by_the_authored_file(self):
         policy = json.loads((self.root / ".release-policy.json").read_text())
         policy["version_state"] = {"file": "VERSION"}
@@ -349,6 +354,28 @@ class ConsumerVersioningTests(unittest.TestCase):
             release_version_adapter.checked_version(self.root, "1.2.3", "stable"),
             "1.2.3",
         )
+
+    def test_direct_stable_plan_is_accepted_under_promote_bytes(self):
+        for name, contents in self.originals.items():
+            (self.root / name).write_bytes(contents)
+        plan = version_plan.create_plan(
+            "1.2.3", "stable", None, self.source, self.policy, build_number=7, direct=True
+        )
+        (self.root / ".release-plan.json").write_text(json.dumps(plan), encoding="utf-8")
+        self.command(
+            sys.executable,
+            str(SCRIPTS / "apply_release_plan.py"),
+            "--root",
+            str(self.root),
+            "--plan",
+            ".release-plan.json",
+        )
+        self.assertEqual(
+            release_version_adapter.checked_version(self.root, "1.2.3", "stable"),
+            "1.2.3",
+        )
+        with self.assertRaisesRegex(ValueError, "Release inputs differ"):
+            release_version_adapter.checked_version(self.root, "1.2.4", "stable")
 
     def test_container_labels_follow_package_projection_and_source(self):
         for channel, expected in (("beta", "1.2.3-beta.7"), ("rc", "1.2.3")):
