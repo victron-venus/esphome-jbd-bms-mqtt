@@ -6,6 +6,7 @@
 """Offline release-profile policy, gate and immutable-evidence contracts."""
 
 import copy
+import importlib.util
 import json
 import os
 # Subprocesses use explicit argv and never a shell.
@@ -499,6 +500,8 @@ class ReleaseValidationTests(unittest.TestCase):
             validation.bypassed_legs(config, "rc")
 
     def test_direct_stable_validation_skips_profile_but_still_checks_fuzz(self):
+        if importlib.util.find_spec("release_fuzz") is None:
+            self.skipTest("Optional fuzz adapter is not installed in this generated consumer")
         config = {
             **policy(),
             "fuzzing": {"toolkit_ref": "a" * 40},
